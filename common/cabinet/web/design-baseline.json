@@ -39,9 +39,6 @@
     "colour": 1,
     "space": 2
   },
-  "components/PlatformAlerts.svelte": {
-    "space": 1
-  },
   "components/PushBanner.svelte": {
     "radius": 1
   },

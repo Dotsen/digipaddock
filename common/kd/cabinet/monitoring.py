@@ -209,11 +209,13 @@ def incident_view(ctx, principal, row: dict, cfg: dict) -> dict:
     cards = linked_cards(ctx, principal, row["n"])
     active = [c for c in cards if c["status"] not in schema.TERMINAL]
     command = None
+    # a platform incident's card is the coordinator's (platform_incidents), a server's the sysadmin's
+    lead = "boss" if row["server"] == incidents.PLATFORM else incidents.MONITOR_AGENT
     for card in active:
         found = ctx.store._conn.execute(
             "SELECT id, state, error AS detail FROM commands WHERE card=? AND agent=?"
             " AND key LIKE ? ORDER BY created DESC, rowid DESC LIMIT 1",
-            (card["id"], incidents.MONITOR_AGENT, f"incident:{row['n']}:%"),
+            (card["id"], lead, f"incident:{row['n']}:%"),
         ).fetchone()
         if found is not None:
             command = dict(found)
@@ -433,6 +435,8 @@ def _handoff(ctx, principal, request) -> dict:
     actor, s = api.card_actor(principal), ctx.store
     with s.transaction():
         found = incidents._active(ctx, request)
+        if found["server"] == incidents.PLATFORM:  # the agents' host is not the sysadmin's: its card is the coordinator's
+            raise api.ApiError("invalid", "a platform incident is not handed to the sysadmin")
         for card in linked_cards(ctx, principal, found["n"]):
             if card["status"] not in schema.TERMINAL:
                 return {"card": card, "repeat": True}

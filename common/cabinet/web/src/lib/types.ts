@@ -1055,22 +1055,6 @@ export interface CheckChange {
   at: string;
 }
 
-/** A platform alert: a warn or critical notice without a card (`GET /api/alerts`), a catalog key and its facts. */
-export interface PlatformAlert {
-  seq: number;
-  ts: string;
-  source: string;
-  level: "warn" | "critical";
-  key: string;
-  params: Record<string, string | number>;
-}
-
-/** A page of them, newest first; `next` is the `before` of the older page, null at the end. */
-export interface PlatformAlertPage {
-  items: PlatformAlert[];
-  next: number | null;
-}
-
 export interface Incident {
   confirmation_count?: number;
   confirmation_started_at?: string;

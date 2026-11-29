@@ -639,7 +639,7 @@ INSERT OR IGNORE INTO stage_review_parts
 """
 # v46: the platform's own alerts — notices without a card — are listed on the incidents page, where their push
 # leads. The journal holds tens of thousands of events without a card; the list reads these few by an index of
-# their own (``store.PLATFORM_NOTICES`` repeats its condition word for word, or SQLite does not take it).
+# their own. Since KD-9496 the platform's alerts are incidents P-n and nothing reads the index any more.
 DDL_V46 = """
 CREATE INDEX IF NOT EXISTS events_platform_notice ON events(seq) WHERE kind = 'notice' AND card = '';
 """

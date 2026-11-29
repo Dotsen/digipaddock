@@ -93,16 +93,32 @@ test("an incident handoff creates one linked read-only investigation and keeps i
   await expect(page.locator("main")).toContainText("Ознакомлен");
 });
 
-test("the platform's alerts stand above the incidents, where their push leads, on a phone too", async ({page}) => {
+test("a platform alert is an incident of «Платформа» with @boss's card and no server, on a phone too (KD-9496)", async ({page}) => {
   for (const width of [375, 1280]) {
     await page.setViewportSize({width, height:812});
-    await page.goto("/incidents");
-    const block = page.getByRole("region", {name:"Тревоги платформы"});
-    await expect(block.locator(".platform-alert")).toContainText("factory-1 · сбой digipaddock-mirror.service: kd-mirror: git fetch: timed out");
-    await expect(block.locator(".monitor-badge")).toHaveText("Критично");
-    await expect(page.getByRole("link", {name:/P-330/})).toBeVisible(); // the incidents are still below
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `alerts width ${width}`).toBe(true);
-    await page.screenshot({path:`../../../tmp/cabinet-dev/platform-alerts-${width}.png`});
+    await page.goto("/incidents?server=platform");
+    await expect(page.getByRole("combobox", {name:"Сервер"})).toHaveValue("platform");
+    await expect(page.getByRole("combobox", {name:"Сервер"}).locator("option[value=platform]")).toHaveText("Платформа");
+    const row = page.locator(".incident-card").filter({hasText:"digipaddock-mirror.service"});
+    await expect(row).toHaveCount(1);
+    await expect(row.locator(".incident-server")).toHaveText("Платформа");
+    await expect(page.getByRole("link", {name:/P-330/})).toHaveCount(0); // a managed server's incident is filtered out
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `list width ${width}`).toBe(true);
+    await page.screenshot({path:`../../../tmp/cabinet-dev/platform-incidents-${width}.png`});
+    await row.click();
+    await expect(page.getByRole("heading", {level:2})).toContainText("Сбой службы платформы");
+    const facts = page.locator(".monitor-facts");
+    await expect(facts).toContainText("Платформа");
+    await expect(facts.getByRole("link", {name:"Платформа"})).toHaveCount(0); // no server page behind it
+    const ask = page.getByRole("region", {name:"Что нужно от вас"});
+    await expect(ask.getByRole("link", {name:/Открыть работу KD-/})).toBeVisible(); // the coordinator's card
+    await expect(ask.getByRole("button", {name:"Передать сисадмину"})).toHaveCount(0);
+    await ask.getByRole("button", {name:"Действия", exact:true}).click();
+    await expect(page.getByRole("menuitem", {name:"Не напоминать"})).toBeVisible();
+    await expect(page.getByRole("menuitem", {name:"Перепроверить сервер"})).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `page width ${width}`).toBe(true);
+    await page.screenshot({path:`../../../tmp/cabinet-dev/platform-incident-${width}.png`});
   }
 });
 

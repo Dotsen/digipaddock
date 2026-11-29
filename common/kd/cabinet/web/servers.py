@@ -12,8 +12,8 @@ answers ``refused`` (403) to everyone else — a partner too, on every route:
   the owner's monitor trust — a decision he signs right after, or an address off the list without a signature;
   ``/api/monitor-trust/batch {incidents, kind?}`` — accepts (or revokes) of many P-n as one bundle.
 
-``GET /api/alerts?before&limit`` is the incidents page's other list — the platform's own alerts, notices without a
-card (a failed unit, a release, a factory operation): ``settings`` reads them, as in the feed.
+The platform's own alerts are incidents P-n of the server ``platform`` among the rest (KD-9496); the other notices
+without a card are lines of the feed.
 """
 
 from datetime import timedelta
@@ -78,14 +78,6 @@ def _named(service, found: dict) -> dict:
     for event in found.get("timeline", []):
         event["actor_name"] = author_name(service, event["actor"])
     return found
-
-
-@router.get("/api/alerts")
-async def alerts(request: Request, user: deps.User = Depends(deps.current_user), before: Optional[int] = None,
-                 limit: int = 20):
-    op = {"op": "notice.list", "limit": limit, **({"before": before} if before is not None else {})}
-    found = await call(request, user, op)
-    return {"items": found["items"], "next": found["next"]}
 
 
 @router.get("/api/servers")

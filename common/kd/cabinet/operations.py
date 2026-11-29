@@ -11,7 +11,7 @@ request covering a pending one that has not reached the host supersedes it.
 
 The dispatcher hands one operation at a time to the session host and polls it until it ends; the host's report
 (``host.report`` item ``operation``) moves it running → succeeded | failed, each move one event in the same
-transaction. A failure is a critical notice in the card's thread (a platform alert without a card): the role it names may be
+transaction. A failure is a critical notice in the card's thread (the feed's, without a card): the role it names may be
 the one that cannot start any more. An operation whose result the host cannot give is failed ``unknown_result`` with
 ``reconcile`` set: an unknown effect is never a success; a new request starts with the runner's verification.
 

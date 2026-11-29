@@ -273,6 +273,9 @@ def hook(ctx) -> Callable:
             from kd.cabinet import council_rounds  # at call time: it loads the jobs and the API
 
             council_rounds.on_card_changed(ctx, event)  # the card's council follows the card
+            from kd.cabinet import platform_incidents
+
+            platform_incidents.on_card_changed(ctx, event)  # a platform incident that closes with its card
         if event.get("kind") == "brief.version" and event.get("card"):
             from kd.cabinet import autostart, council_rounds  # at call time: they load the flow and the API
 

@@ -304,9 +304,10 @@ def test_nul_stops_unquoted_value():
 
 
 def _timed(data: bytes) -> float:
-    start = time.monotonic()
+    # CPU time of this process: the parallel ci workers stretch the wall clock, not the work done here
+    start = time.process_time()
     gate.redact_counted(data)
-    return time.monotonic() - start
+    return time.process_time() - start
 
 
 @pytest.mark.parametrize("name,data", ids=lambda v: v if isinstance(v, str) else "", argvalues=[

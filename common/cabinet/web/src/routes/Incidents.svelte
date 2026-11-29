@@ -4,11 +4,10 @@
   import IncidentBulkBar from "../components/IncidentBulkBar.svelte";
   import IncidentRows from "../components/IncidentRows.svelte";
   import MonitorNav from "../components/MonitorNav.svelte";
-  import PlatformAlerts from "../components/PlatformAlerts.svelte";
   import { apiGet } from "../lib/api";
   import { errorText, t } from "../lib/i18n.svelte";
   import { onLiveEvent, watchAll } from "../lib/live.svelte";
-  import type { IncidentQuery } from "../lib/monitoring";
+  import { PLATFORM, type IncidentQuery } from "../lib/monitoring";
   import type { ServerRow } from "../lib/types";
   import { navigate, router } from "../lib/router.svelte";
   import { touchesServers } from "../lib/servers";
@@ -95,7 +94,6 @@
 <div class="monitor-page">
   <div class="topbar"><h1>{t("nav.incidents")}</h1><Freshness {data} /></div>
   <MonitorNav active="incidents" />
-  <PlatformAlerts {now} />
   <form class="monitor-filters" onsubmit={e => {e.preventDefault(); apply(true);}}>
     <label class="field"><span>{t("mon.filter_status")}</span>
     <select aria-label={t("mon.filter_status")} bind:value={status} onchange={() => apply()}>
@@ -109,7 +107,8 @@
     <label class="field"><span>{t("incident.server")}</span>
       <select aria-label={t("incident.server")} bind:value={server} onchange={() => apply()}>
         <option value="">{t("mon.all_servers")}</option>
-        {#if server && !servers.some(s => s.alias === server)}<option value={server}>{server}</option>{/if}
+        <option value={PLATFORM}>{t("mon.server.platform")}</option>
+        {#if server && server !== PLATFORM && !servers.some(s => s.alias === server)}<option value={server}>{server}</option>{/if}
         {#each servers as s (s.alias)}<option value={s.alias}>{s.alias}{!s.enabled ? ` · ${t("servers.state.off")}` : ""}</option>{/each}
       </select>
     </label>

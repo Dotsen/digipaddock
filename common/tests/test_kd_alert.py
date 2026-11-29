@@ -1,4 +1,5 @@
-"""kd-alert: a failed unit is a notice in the cabinet; a critical one is also duplicated to Telegram."""
+"""kd-alert: a failed unit is an incident P-n of the platform in the cabinet; Telegram only when the cabinet did not
+take it — otherwise the watch's copy of the new critical incident (KD-9496)."""
 
 import io
 import os
@@ -30,72 +31,104 @@ class Sender:
         return self.ok
 
 
-class Poster:
-    def __init__(self, ok=True):
-        self.posted, self.ok = [], ok
+class Desk:
+    """The cabinet as kd-alert reaches it: ``monitor.push`` of one item (``open``) and ``notice.post`` (``post``);
+    ``ok`` False — it does not take them."""
 
-    def __call__(self, source, level, key, params):
+    def __init__(self, ok=True):
+        self.opened, self.posted, self.ok = [], [], ok
+
+    def open(self, item):
+        self.opened.append(item)
+        return {"key": item["key"], "incident": 7, "new": True} if self.ok else None
+
+    def post(self, source, level, key, params):
         self.posted.append((source, level, key, params))
         return self.ok
 
+    @property
+    def problems(self):
+        return [item["problem"] for item in self.opened]
+
 
 def run(kd_alert, tmp_path, argv=("digipaddock-board-watch",), journal=lambda unit, inv=None: JOURNAL, env=None, now=NOW,
-        sender=None, poster=None, pult=True, link=lambda: ALERTS):
+        sender=None, desk=None, pult=True, link=lambda: ALERTS):
     err = io.StringIO()
     sender = sender if sender is not None else Sender()
-    poster = poster if poster is not None else Poster()
+    desk = desk if desk is not None else Desk()
     pult_env = tmp_path / "pult.env"
     if pult:
         pult_env.write_text("x=1")
     code = kd_alert.main(
-        list(argv), journal=journal, clock=lambda: now, stamp_dir=tmp_path / "run", sender=sender, poster=poster,
-        link=link, hostname="stage", env=env or {}, pult_env=pult_env, stderr=err)
-    return code, poster, sender, err.getvalue()
+        list(argv), journal=journal, clock=lambda: now, stamp_dir=tmp_path / "run", sender=sender, poster=desk.post,
+        opener=desk.open, link=link, hostname="stage", env=env or {}, pult_env=pult_env, stderr=err)
+    return code, desk, sender, err.getvalue()
 
 
-def test_service_failure_posts_a_critical_notice_and_a_telegram_duplicate(kd_alert, tmp_path):
-    code, poster, sender, _ = run(kd_alert, tmp_path)
+def test_service_failure_opens_a_critical_platform_incident_and_leaves_telegram_to_the_watch(kd_alert, tmp_path):
+    code, desk, sender, _ = run(kd_alert, tmp_path)
     assert code == 0
-    assert poster.posted == [("alert", "critical", "notice.alert.unit", {
-        "host": "stage", "unit": "digipaddock-board-watch.service",
-        "reason": "kd-board watch: конфигурация не прочитана (OSError)"})]
-    assert len(sender.sent) == 1
-    assert (tmp_path / "run" / "alert-digipaddock-board-watch").exists()
+    (item,) = desk.opened
+    assert item["kind"] == "open" and item["key"].startswith("alert:")
+    unit, reason = "digipaddock-board-watch.service", "kd-board watch: конфигурация не прочитана (OSError)"
+    assert item["problem"] == {
+        "key": f"platform:unit:{unit}", "server": "platform", "check": "unit", "subject": unit, "level": "crit",
+        "value": reason, "text": f"⚠️ stage · сбой {unit}: {reason}", "opened_at": "1970-01-12T13:46:40Z"}
+    assert desk.posted == [] and sender.sent == []  # one failure, one message: the watch's, with the P-n's page
+    assert not (tmp_path / "run" / "alert-digipaddock-board-watch").exists()
 
 
-def test_duplicate_is_plain_text_with_the_alerts_link(kd_alert, tmp_path):
+def test_the_incident_item_is_what_the_cabinet_takes(kd_alert, tmp_path):
+    from kd.cabinet import api, incidents  # noqa: F401 — the API first: it loads the incidents' registry
+
+    _, desk, _, _ = run(kd_alert, tmp_path, journal=lambda unit, inv=None: "kd-cabinet: " + "ж" * 3000 + "\n",
+                        argv=("digipaddock-cabinet",))
+    (item,) = desk.opened
+    problem = incidents._problem(item["problem"])
+    assert len(problem["value"]) == incidents.VALUE_MAX and problem["server"] == "platform"
+    assert len(item["key"]) <= 128
+
+
+def test_a_repeat_goes_to_the_cabinet_which_dedups_it(kd_alert, tmp_path):
+    """No stamp silences the cabinet: the same P-n takes a repeat as a line of its card."""
+    run(kd_alert, tmp_path)
+    _, desk, _, _ = run(kd_alert, tmp_path, now=NOW + 60)
+    assert [p["key"] for p in desk.problems] == ["platform:unit:digipaddock-board-watch.service"]
+
+
+def test_duplicate_is_plain_text_with_the_alerts_link_when_the_cabinet_is_down(kd_alert, tmp_path):
     _, _, sender, _ = run(kd_alert, tmp_path, journal=lambda unit, inv=None: "kd-cabinet: <b>boom</b> & x\n",
-                          argv=("digipaddock-cabinet",))
+                          argv=("digipaddock-cabinet",), desk=Desk(ok=False))
     (text,) = sender.sent
     assert text == "⚠️ stage · сбой digipaddock-cabinet.service: kd-cabinet: <b>boom</b> & x\n" + ALERTS
     assert "&lt;" not in text and "&amp;" not in text
 
 
 def test_duplicate_goes_when_the_cabinet_is_down(kd_alert, tmp_path):
-    code, _, sender, err = run(kd_alert, tmp_path, poster=Poster(ok=False))
+    code, _, sender, err = run(kd_alert, tmp_path, desk=Desk(ok=False))
     assert code == 0 and len(sender.sent) == 1
     assert "kd-board watch: конфигурация не прочитана" in err  # the journal keeps what the cabinet missed
     assert (tmp_path / "run" / "alert-digipaddock-board-watch").exists()
 
 
 def test_both_down_still_logs_and_exits_zero(kd_alert, tmp_path):
-    code, _, _, err = run(kd_alert, tmp_path, poster=Poster(ok=False), sender=Sender(ok=False))
+    code, _, _, err = run(kd_alert, tmp_path, desk=Desk(ok=False), sender=Sender(ok=False))
     assert code == 0 and "сбой digipaddock-board-watch.service" in err
     assert not (tmp_path / "run" / "alert-digipaddock-board-watch").exists()  # nothing delivered: the next failure speaks
 
 
 def test_no_pult_env_no_duplicate(kd_alert, tmp_path):
-    code, poster, sender, _ = run(kd_alert, tmp_path, pult=False)
-    assert code == 0 and len(poster.posted) == 1 and sender.sent == []
+    code, desk, sender, _ = run(kd_alert, tmp_path, pult=False, desk=Desk(ok=False))
+    assert code == 0 and len(desk.opened) == 1 and sender.sent == []
 
 
 def test_no_cabinet_origin_no_link(kd_alert, tmp_path):
-    _, _, sender, _ = run(kd_alert, tmp_path, link=lambda: "")
+    _, _, sender, _ = run(kd_alert, tmp_path, link=lambda: "", desk=Desk(ok=False))
     assert not sender.sent[0].endswith("/incidents") and "\n" not in sender.sent[0]
 
 
-def test_the_link_of_a_duplicate_is_the_alerts_of_the_cabinet(kd_alert, monkeypatch):
-    """The cabinet lists the platform's alerts on the incidents page; the feed is the journal."""
+def test_the_link_of_a_duplicate_is_the_incidents_of_the_cabinet(kd_alert, monkeypatch):
+    """A copy the cabinet did not number leads to the incidents page, where its P-n appears."""
     monkeypatch.setattr(kd_alert, "cabinet_origin", lambda: "https://cabinet.example")
     assert kd_alert.alerts_link() == ALERTS
     monkeypatch.setattr(kd_alert, "cabinet_origin", lambda: "")
@@ -104,9 +137,9 @@ def test_the_link_of_a_duplicate_is_the_alerts_of_the_cabinet(kd_alert, monkeypa
 
 def test_unit_name_comes_from_monitor_unit(kd_alert, tmp_path):
     units = []
-    _, poster, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-board-sync",), env={"MONITOR_UNIT": "digipaddock-board-sync.service"},
-                          journal=lambda unit, inv=None: units.append(unit) or JOURNAL)
-    assert units == ["digipaddock-board-sync.service"] and poster.posted[0][3]["unit"] == "digipaddock-board-sync.service"
+    _, desk, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-board-sync",), env={"MONITOR_UNIT": "digipaddock-board-sync.service"},
+                        journal=lambda unit, inv=None: units.append(unit) or JOURNAL)
+    assert units == ["digipaddock-board-sync.service"] and desk.problems[0]["subject"] == "digipaddock-board-sync.service"
 
 
 @pytest.mark.parametrize("name, unit", [("digipaddock-board-sync", "digipaddock-board-sync.service"),
@@ -132,11 +165,12 @@ def test_reason_is_the_last_kd_line_of_the_invocation(kd_alert):
 def test_invocation_id_is_used_for_journal_and_result_is_shown(kd_alert, tmp_path):
     calls = []
     inv = "a" * 32
-    _, poster, _, _ = run(kd_alert, tmp_path, journal=lambda unit, i=None: calls.append(i) or "kd-release: сбой: баг\n",
-                          argv=("digipaddock-release",),
-                          env={"MONITOR_INVOCATION_ID": inv, "MONITOR_SERVICE_RESULT": "exit-code", "MONITOR_EXIT_STATUS": "1"})
+    _, desk, _, _ = run(kd_alert, tmp_path, journal=lambda unit, i=None: calls.append(i) or "kd-release: сбой: баг\n",
+                        argv=("digipaddock-release",),
+                        env={"MONITOR_INVOCATION_ID": inv, "MONITOR_SERVICE_RESULT": "exit-code", "MONITOR_EXIT_STATUS": "1"})
     assert calls == [inv]
-    assert poster.posted[0][3]["reason"] == "kd-release: сбой: баг (результат: exit-code, код 1)"
+    assert desk.problems[0]["value"] == "kd-release: сбой: баг (результат: exit-code, код 1)"
+    assert desk.opened[0]["key"].startswith(f"alert:{inv}:")
 
 
 @pytest.mark.parametrize("bad", ["", "xyz", "A" * 32, "a" * 31, "a" * 32 + "\n--x", "../" + "a" * 29])
@@ -147,39 +181,39 @@ def test_invalid_invocation_id_falls_back_to_unit_journal(kd_alert, tmp_path, ba
 
 
 def test_no_reason_mentions_result(kd_alert, tmp_path):
-    _, poster, _, _ = run(kd_alert, tmp_path, journal=lambda unit, i=None: "", env={"MONITOR_SERVICE_RESULT": "timeout"})
-    assert poster.posted[0][3]["reason"] == "причина не найдена в журнале (результат: timeout)"
+    _, desk, _, _ = run(kd_alert, tmp_path, journal=lambda unit, i=None: "", env={"MONITOR_SERVICE_RESULT": "timeout"})
+    assert desk.problems[0]["value"] == "причина не найдена в журнале (результат: timeout)"
 
 
 def test_journal_failure_still_alerts(kd_alert, tmp_path):
     def broken(unit, inv=None):
         raise OSError("нет journalctl")
 
-    code, poster, _, _ = run(kd_alert, tmp_path, journal=broken)
-    assert code == 0 and "причина не найдена в журнале" in poster.posted[0][3]["reason"]
+    code, desk, _, _ = run(kd_alert, tmp_path, journal=broken)
+    assert code == 0 and "причина не найдена в журнале" in desk.problems[0]["value"]
 
 
-def test_fresh_stamp_means_silence(kd_alert, tmp_path):
+def test_a_fresh_stamp_silences_only_the_telegram_copy_of_a_cabinet_that_is_down(kd_alert, tmp_path):
     stamp = tmp_path / "run" / "alert-digipaddock-board-watch"
     stamp.parent.mkdir()
     stamp.write_text("")
     os.utime(stamp, (NOW - 59 * 60, NOW - 59 * 60))
-    _, poster, sender, _ = run(kd_alert, tmp_path)
-    assert poster.posted == [] and sender.sent == []
-    _, poster, _, _ = run(kd_alert, tmp_path, now=NOW + 61 * 60)
-    assert len(poster.posted) == 1 and stamp.stat().st_mtime == NOW + 61 * 60
+    _, desk, sender, _ = run(kd_alert, tmp_path, desk=Desk(ok=False))
+    assert len(desk.opened) == 1 and sender.sent == []
+    _, _, sender, _ = run(kd_alert, tmp_path, now=NOW + 61 * 60, desk=Desk(ok=False))
+    assert len(sender.sent) == 1 and stamp.stat().st_mtime == NOW + 61 * 60
 
 
 def test_stamps_are_per_name(kd_alert, tmp_path):
-    run(kd_alert, tmp_path)
-    _, poster, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-release",))
-    assert len(poster.posted) == 1
+    run(kd_alert, tmp_path, desk=Desk(ok=False))
+    _, _, sender, _ = run(kd_alert, tmp_path, argv=("digipaddock-release",), desk=Desk(ok=False))
+    assert len(sender.sent) == 1
 
 
 @pytest.mark.parametrize("argv", [(), ("Bad Name",), ("../x",), ("a" * 33,), ("a", "b")])
 def test_invalid_name_exits_2(kd_alert, tmp_path, argv):
-    code, poster, sender, _ = run(kd_alert, tmp_path, argv=argv)
-    assert code == 2 and poster.posted == [] and sender.sent == []
+    code, desk, sender, _ = run(kd_alert, tmp_path, argv=argv)
+    assert code == 2 and desk.opened == desk.posted == [] and sender.sent == []
 
 
 # --- the monitor's fallback (kd-alert kd-monitor) ---
@@ -200,70 +234,83 @@ def fresh_stamp(tmp_path, name="digipaddock-monitor"):
     return stamp
 
 
-def test_monitor_fallback_posts_red_as_critical_and_accepted_as_info(kd_alert, tmp_path):
+def test_monitor_fallback_opens_its_incident_and_posts_accepted_as_info(kd_alert, tmp_path):
     stamp = fresh_stamp(tmp_path)
     j = MON_JOURNAL + "kd-monitor: принято: P-7: x\nkd-monitor: история снимков node-b: [Errno 13]\n"
-    code, poster, sender, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: j,
-                                  env={"MONITOR_SERVICE_RESULT": "exit-code", "MONITOR_EXIT_STATUS": "3"})
+    code, desk, sender, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: j,
+                                env={"MONITOR_SERVICE_RESULT": "exit-code", "MONITOR_EXIT_STATUS": "3"})
     assert code == 0
-    assert poster.posted == [
-        ("monitor", "critical", "notice.alert.fallback",
-         {"host": "stage", "lines": "node-a · сертификаты: 10, ближайший example.org — 37 дн\nnode-a · диск /: 96%"}),
+    (problem,) = desk.problems
+    lines = "node-a · сертификаты: 10, ближайший example.org — 37 дн\nnode-a · диск /: 96%"
+    assert (problem["key"], problem["check"], problem["subject"], problem["level"]) == (
+        "platform:monitor:fallback", "monitor", "fallback", "crit")
+    assert problem["value"] == "node-a · сертификаты: 10, ближайший example.org — 37 дн"
+    assert problem["text"] == "🔴 stage · монитор: сисадмин недоступен, критичное без разбора\n" + lines
+    assert desk.posted == [
         ("monitor", "info", "notice.alert.accepted", {"host": "stage", "lines": "P-7: x"}),
         ("monitor", "info", "notice.alert.service", {"host": "stage", "lines": "история снимков node-b: [Errno 13]"}),
     ]
-    assert len(sender.sent) == 1 and sender.sent[0].startswith("🔴 stage · монитор: сисадмин недоступен")
+    assert sender.sent == []
     assert stamp.stat().st_mtime == NOW - 60  # the stamp only from a real failure
 
 
+def test_monitor_fallback_goes_to_telegram_when_the_cabinet_is_down_stamp_or_not(kd_alert, tmp_path):
+    fresh_stamp(tmp_path)
+    _, _, sender, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: MON_JOURNAL,
+                          desk=Desk(ok=False))
+    assert len(sender.sent) == 1 and sender.sent[0].startswith("🔴 stage · монитор: сисадмин недоступен")
+
+
 def test_monitor_accepted_only_is_info_without_duplicate(kd_alert, tmp_path):
-    _, poster, sender, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",),
-                               journal=lambda unit, inv=None: "kd-monitor: принято: P-7: x\n")
-    assert [p[1] for p in poster.posted] == ["info"] and sender.sent == []
+    _, desk, sender, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",),
+                             journal=lambda unit, inv=None: "kd-monitor: принято: P-7: x\n")
+    assert [p[1] for p in desk.posted] == ["info"] and desk.opened == [] and sender.sent == []
     assert not (tmp_path / "run" / "alert-digipaddock-monitor").exists()
 
 
-def test_monitor_error_is_a_unit_failure_and_respects_the_stamp(kd_alert, tmp_path):
+def test_monitor_error_is_a_unit_failure(kd_alert, tmp_path):
     j = "kd-monitor: node-a · диск /: 96%\nkd-monitor: ошибка: state.json недоступен\n"
-    _, poster, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: j,
-                          env={"MONITOR_SERVICE_RESULT": "exit-code"})
-    assert poster.posted == [("monitor", "critical", "notice.alert.unit", {
-        "host": "stage", "unit": "digipaddock-monitor.service",
-        "reason": "ошибка: state.json недоступен\nnode-a · диск /: 96% (результат: exit-code)"})]
-    _, poster, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: j, now=NOW + 60)
-    assert poster.posted == []
+    _, desk, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: j,
+                        env={"MONITOR_SERVICE_RESULT": "exit-code"})
+    (problem,) = desk.problems
+    assert (problem["key"], problem["value"]) == ("platform:unit:digipaddock-monitor.service",
+                                                  "ошибка: state.json недоступен")
+    assert problem["text"].endswith("ошибка: state.json недоступен\nnode-a · диск /: 96% (результат: exit-code)")
 
 
 def test_monitor_lines_are_capped(kd_alert, tmp_path):
     j = "".join(f"kd-monitor: s{i} · диск /: 9%\n" for i in range(15))
-    _, poster, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: j)
-    assert len(poster.posted[0][3]["lines"].splitlines()) == kd_alert.MONITOR_MAX_LINES
+    _, desk, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: j)
+    assert len(desk.problems[0]["text"].splitlines()) == 1 + kd_alert.MONITOR_MAX_LINES
 
 
-def test_cyrillic_reason_and_lines_fit_the_cabinets_params(kd_alert, tmp_path):
-    # Final review: 2000 characters of «—» (3 bytes each) are 6 KB in UTF-8, over the cabinet's 4096 bytes for all
-    # params; the cut is by the bytes the cabinet counts, not by characters.
-    from kd.cabinet import notices
-    _, poster, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-cabinet",),
-                          journal=lambda unit, inv=None: "kd-cabinet: " + "—\"ж" * 1000 + "\n")
-    _, monitor, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: "".join(
-        f"kd-monitor: s{i} · " + "—" * 400 + "\n" for i in range(11)))
-    for _, _, _, params in poster.posted + monitor.posted:
+def test_cyrillic_reason_and_lines_fit_the_cabinet(kd_alert, tmp_path):
+    # Final review: 2000 characters of «—» (3 bytes each) are 6 KB in UTF-8; the cut is by the bytes the cabinet
+    # counts, not by characters — and an incident's value and text are within the cabinet's limits.
+    from kd.cabinet import api, incidents, notices  # noqa: F401 — the API first: it loads the incidents' registry
+    _, unit, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-cabinet",),
+                        journal=lambda unit, inv=None: "kd-cabinet: " + "—\"ж" * 1000 + "\n")
+    j = "".join(f"kd-monitor: s{i} · " + "—" * 400 + "\n" for i in range(11)) + "kd-monitor: принято: " + "—" * 3000
+    _, monitor, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-monitor",), journal=lambda unit, inv=None: j)
+    for _, _, _, params in monitor.posted:
         assert notices._params(params) == params
-    assert poster.posted[0][3]["reason"].startswith("kd-cabinet: —\"ж—")
-    assert monitor.posted[0][3]["lines"].startswith("s0 · ——")
+    for problem in unit.problems + monitor.problems:
+        assert incidents._problem(problem)["text"] == problem["text"]
+    assert unit.problems[0]["value"].startswith("kd-cabinet: —\"ж—")
+    assert monitor.problems[0]["value"].startswith("s0 · ——")
 
 
-def test_critical_duplicate_goes_before_the_cabinet_post(kd_alert, tmp_path):
-    # Final review: a hung cabinet (accepted, never answers) must not hold the Telegram duplicate back.
+def test_the_cabinet_is_asked_first_and_telegram_only_after_it_refused(kd_alert, tmp_path):
     order = []
-    sender, poster = Sender(), Poster()
+    desk, sender = Desk(ok=False), Sender()
     run(kd_alert, tmp_path, sender=lambda text: order.append("telegram") or sender(text),
-        poster=lambda *a: order.append("cabinet") or poster(*a))
-    assert order == ["telegram", "cabinet"]
+        desk=type("D", (), {"open": lambda self, item: order.append("cabinet") or desk.open(item),
+                            "post": desk.post})())
+    assert order == ["cabinet", "telegram"]
 
 
-def test_the_cabinet_post_waits_at_most_ten_seconds(kd_alert, monkeypatch):
+@pytest.mark.parametrize("make", ["cabinet_poster", "cabinet_opener"])
+def test_the_cabinet_waits_at_most_ten_seconds(kd_alert, monkeypatch, make):
     from kd.cabinet import client as cabinet_client
     made = []
 
@@ -272,12 +319,35 @@ def test_the_cabinet_post_waits_at_most_ten_seconds(kd_alert, monkeypatch):
             made.append(timeout)
 
         def call(self, request):
-            return {"ok": True}
+            return {"ok": True, "results": [{"key": "k", "incident": 1, "new": True}]}
 
     monkeypatch.setattr(cabinet_client, "Client", Client)
-    post = kd_alert.cabinet_poster()
-    assert post("alert", "critical", "notice.alert.unit", {"host": "h", "unit": "u", "reason": "r"}) is True
+    if make == "cabinet_poster":
+        assert kd_alert.cabinet_poster()("alert", "critical", "notice.alert.unit",
+                                         {"host": "h", "unit": "u", "reason": "r"}) is True
+    else:
+        assert kd_alert.cabinet_opener()({"key": "k"})["incident"] == 1
     assert made and all(t is not None and t <= 10 for t in made)
+
+
+def test_an_opener_answers_none_for_a_refused_item_or_an_absent_cabinet(kd_alert, monkeypatch, capsys):
+    from kd.cabinet import client as cabinet_client
+
+    class Refused:
+        def __init__(self, timeout=None, **kw):
+            pass
+
+        def call(self, request):
+            return {"results": [{"key": "k", "error": "level is one of ok, warn, crit"}]}
+
+    class Down(Refused):
+        def call(self, request):
+            raise cabinet_client.CabinetError("unavailable", "no socket")
+
+    for client in (Refused, Down):
+        monkeypatch.setattr(cabinet_client, "Client", client)
+        assert kd_alert.cabinet_opener()({"key": "k"}) is None
+    assert capsys.readouterr().err.count("the incident is not opened") == 2
 
 
 # --- files ---
@@ -329,8 +399,9 @@ BASE = "https://cabinet.example"
 class Cabinet:
     """The cabinet's socket as root sees it: its state, its journal; ``down`` — it does not answer."""
 
-    def __init__(self, events=(), cursor=None, down=False):
+    def __init__(self, events=(), cursor=None, down=False, incidents=()):
         self.events, self.state, self.down, self.calls, self.notices = list(events), {}, down, [], []
+        self.incidents, self.pushed = list(incidents), []
         if cursor is not None:
             self.state["alert-watch"] = cursor
 
@@ -342,6 +413,11 @@ class Cabinet:
         if op == "notice.post":
             self.notices.append(request)
             return {}
+        if op == "incident.list":
+            return {"items": [i for i in self.incidents if i["server"] == request.get("server", i["server"])]}
+        if op == "monitor.push":
+            self.pushed.extend(request["items"])
+            return {"results": [{"key": item["key"], "incident": 9, "new": True} for item in request["items"]]}
         if op == "state.get":
             return {"value": self.state.get(request["key"])}
         if op == "state.set":
@@ -368,7 +444,8 @@ def denied(seq, card="KD-7"):
         "params": {"agent": "@sysadmin", "server": "node-x", "rule": "rm-root", "command": "rm -rf /"}}}
 
 
-def watch(kd_alert, tmp_path, cabinet, now=NOW, sender=None, pult=True, socket_up=True, token_age=None):
+def watch(kd_alert, tmp_path, cabinet, now=NOW, sender=None, pult=True, socket_up=True, token_age=None,
+          failed=lambda unit: False):
     err = io.StringIO()
     sender = sender if sender is not None else Sender()
     pult_env = tmp_path / "pult.env"
@@ -376,60 +453,118 @@ def watch(kd_alert, tmp_path, cabinet, now=NOW, sender=None, pult=True, socket_u
         pult_env.write_text("x=1")
     code = kd_alert.watch(call=cabinet, socket_up=lambda: socket_up, clock=lambda: now, stamp_dir=tmp_path / "run",
                           sender=sender, base=BASE, hostname="stage", pult_env=pult_env, stderr=err,
-                          token_age=lambda: token_age)
+                          token_age=lambda: token_age, failed=failed)
     return code, sender, err.getvalue()
+
+
+def platform_row(n, key, level="crit", status="open", muted_until="", last_seen="1970-01-12T13:00:00Z"):
+    _, check, subject = key.split(":", 2)
+    return {"n": n, "id": f"P-{n}", "key": key, "server": "platform", "check": check, "subject": subject,
+            "level": level, "status": status, "muted_until": muted_until, "opened_at": "1970-01-12T12:00:00Z",
+            "last_seen": last_seen}
 
 
 @pytest.mark.parametrize("age", [None, 100.0, 334.9])
 def test_watch_says_nothing_of_a_young_or_absent_claude_token(kd_alert, tmp_path, age):
     cabinet = Cabinet(cursor=4)
     _, sender, _ = watch(kd_alert, tmp_path, cabinet, token_age=age)
-    assert cabinet.notices == [] and sender.sent == []
+    assert cabinet.pushed == [] and cabinet.notices == [] and sender.sent == []
 
 
-def test_watch_warns_a_month_before_the_claude_token_expires_once_a_day(kd_alert, tmp_path):
-    """the token lives a year from its put — a warn notice from day 335, once in 24 h."""
+def test_watch_opens_a_warn_incident_a_month_before_the_claude_token_expires_once(kd_alert, tmp_path):
+    """the token lives a year from its put — the warn P-n from day 335; an open one is not pushed again."""
     cabinet = Cabinet(cursor=4)
     watch(kd_alert, tmp_path, cabinet, token_age=340.2)
-    (notice,) = cabinet.notices
-    assert (notice["source"], notice["level"], notice["key"]) == ("alert", "warn", "notice.alert.claude_token")
-    assert notice["params"] == {"host": "stage", "days": 25, "command": "kd-secret"}
+    (item,) = cabinet.pushed
+    problem = item["problem"]
+    assert (item["kind"], problem["key"], problem["server"], problem["level"]) == (
+        "open", "platform:token:claude", "platform", "warn")
+    assert "25 дн." in problem["text"] and "put claude-token" in problem["text"] and cabinet.notices == []
+    cabinet.incidents = [platform_row(5, "platform:token:claude", level="warn")]
     watch(kd_alert, tmp_path, cabinet, now=NOW + 3600, token_age=340.3)
-    assert len(cabinet.notices) == 1
-    watch(kd_alert, tmp_path, cabinet, now=NOW + 86400 + 1, token_age=341.2)
-    assert len(cabinet.notices) == 2
+    assert len(cabinet.pushed) == 1
 
 
 def test_watch_raises_the_claude_token_to_critical_in_its_last_week(kd_alert, tmp_path):
-    cabinet = Cabinet(cursor=4)
-    _, sender, _ = watch(kd_alert, tmp_path, cabinet, token_age=360.0)
-    (notice,) = cabinet.notices
-    assert notice["level"] == "critical" and notice["params"]["days"] == 5
-    (text,) = sender.sent
-    assert "токен Claude" in text and "5 дн." in text and "put claude-token" in text
-    assert text.endswith(f"\n{BASE}/incidents")
+    cabinet = Cabinet(cursor=4, incidents=[platform_row(5, "platform:token:claude", level="warn")])
+    watch(kd_alert, tmp_path, cabinet, token_age=360.0)
+    (item,) = cabinet.pushed
+    assert item["problem"]["level"] == "crit" and "5 дн." in item["problem"]["text"]
+    cabinet.incidents = [platform_row(5, "platform:token:claude", level="crit")]
+    watch(kd_alert, tmp_path, cabinet, now=NOW + 60, token_age=371.0)
+    assert len(cabinet.pushed) == 1  # crit already: expired is the same P-n
 
 
 def test_watch_says_the_claude_token_expired_after_its_year(kd_alert, tmp_path):
     """Past the year it is not «expires in 0 days» — the agents cannot sign in."""
     cabinet = Cabinet(cursor=4)
-    _, sender, _ = watch(kd_alert, tmp_path, cabinet, token_age=370.0)
-    (notice,) = cabinet.notices
-    assert (notice["level"], notice["key"]) == ("critical", "notice.alert.claude_token_expired")
+    watch(kd_alert, tmp_path, cabinet, token_age=370.0)
+    (item,) = cabinet.pushed
+    text = item["problem"]["text"]
+    assert item["problem"]["level"] == "crit" and "истёк" in text and "0 дн." not in text
+
+
+def test_a_new_claude_token_closes_its_incident(kd_alert, tmp_path):
+    cabinet = Cabinet(cursor=4, incidents=[platform_row(5, "platform:token:claude")])
+    watch(kd_alert, tmp_path, cabinet, token_age=0.1)
+    assert cabinet.pushed == [{"key": "alert-watch:resolve:P-5", "kind": "resolve", "problem_key": "platform:token:claude",
+                               "opened_at": "1970-01-12T12:00:00Z", "at": "1970-01-12T13:46:40Z"}]
+    cabinet.pushed = []
+    watch(kd_alert, tmp_path, cabinet, token_age=None)  # no token on this host: nothing is closed blind
+    assert cabinet.pushed == []
+
+
+def test_watch_closes_a_unit_incident_once_the_unit_runs_and_stays_up(kd_alert, tmp_path):
+    unit = "digipaddock-board-sync.service"
+    quiet = kd_alert.iso(NOW - kd_alert.UNIT_QUIET)
+    calm = platform_row(5, f"platform:unit:{unit}", last_seen=quiet)
+    flapping = platform_row(6, "platform:unit:digipaddock-release.service", last_seen=kd_alert.iso(NOW - 60))
+    down = platform_row(7, "platform:unit:digipaddock-cabinet.service", last_seen=quiet)
+    gone = platform_row(8, f"platform:unit:{unit}", status="resolved", last_seen=quiet)
+    cabinet = Cabinet(cursor=4, incidents=[calm, flapping, down, gone])
+    asked = []
+    watch(kd_alert, tmp_path, cabinet, failed=lambda u: asked.append(u) or u == "digipaddock-cabinet.service")
+    assert [i["problem_key"] for i in cabinet.pushed] == [f"platform:unit:{unit}"]
+    assert set(asked) == {unit, "digipaddock-cabinet.service"}  # the flapping one is not even asked
+
+
+def test_a_name_that_is_no_unit_is_never_closed(kd_alert):
+    assert kd_alert.unit_failed("x; rm -rf /") is True
+
+
+def test_watch_duplicates_a_new_critical_platform_incident_once_with_its_page(kd_alert, tmp_path):
+    opened = incident(5, server="platform", check="unit", subject="digipaddock-board-sync.service",
+                      key="platform:unit:digipaddock-board-sync.service", value="kd-board: сбой")
+    cabinet = Cabinet([opened], cursor=4)
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet)
     (text,) = sender.sent
-    assert "истёк" in text and "put claude-token" in text and "0 дн." not in text
+    assert text == ("⚠️ stage\n"
+                    f"🔴 P-3 · Платформа · unit digipaddock-board-sync.service: kd-board: сбой — {BASE}/incidents/P-3")
+    _, again, _ = watch(kd_alert, tmp_path, cabinet)
+    assert again.sent == []  # the repeat is no new event: one failure, one message
 
 
-def test_a_failed_telegram_copy_of_the_token_notice_is_sent_next_minute(kd_alert, tmp_path):
-    """The copy's own stamp, written only when it went out — not a day's wait after a failed send;
-    the cabinet's notice stays once a day."""
-    cabinet = Cabinet(cursor=4)
-    _, failing, _ = watch(kd_alert, tmp_path, cabinet, sender=Sender(ok=False), token_age=360.0)
-    assert len(failing.sent) == 1 and len(cabinet.notices) == 1
-    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=NOW + 60, token_age=360.0)
-    assert len(sender.sent) == 1 and len(cabinet.notices) == 1
-    _, again, _ = watch(kd_alert, tmp_path, cabinet, now=NOW + 120, token_age=360.0)
-    assert again.sent == []
+@pytest.mark.parametrize("row", [platform_row(3, "platform:token:claude", status="acknowledged"),
+                                 platform_row(3, "platform:token:claude", muted_until="1970-01-12T14:46:40Z")])
+def test_a_quiet_platform_incident_is_no_telegram_even_when_it_gets_worse(kd_alert, tmp_path, row):
+    cabinet = Cabinet([incident(5, kind="worse")], cursor=4, incidents=[row])
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet)
+    assert sender.sent == []
+
+
+def test_after_the_mute_a_platform_incident_is_telegram_again(kd_alert, tmp_path):
+    row = platform_row(3, "platform:token:claude", muted_until="1970-01-12T13:46:00Z")
+    cabinet = Cabinet([incident(5, kind="worse")], cursor=4, incidents=[row])
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet)
+    assert len(sender.sent) == 1
+
+
+def test_another_servers_mute_does_not_silence_its_telegram(kd_alert, tmp_path):
+    """Only the platform's mute is the watch's to honour (the monitor's own servers keep theirs)."""
+    cabinet = Cabinet([incident(5)], cursor=4)
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet)
+    assert len(sender.sent) == 1
+    assert [c["server"] for c in cabinet.calls if c["op"] == "incident.list"] == ["platform"]
 
 
 def test_watch_starts_at_the_journal_end_and_sends_nothing_old(kd_alert, tmp_path):
@@ -449,7 +584,7 @@ def test_watch_duplicates_a_failed_session_and_a_denylist_refusal_in_one_message
         f"Сессия @dev завершилась сбоем: exit 1 — {BASE}/cards/KD-5\n"
         f"Сессия @analyst завершилась сбоем: exit 1 — {BASE}/agents/analyst\n"
         f"⛔ @sysadmin · node-x · отказ: правило rm-root: rm -rf / — {BASE}/cards/KD-7\n"
-        f"⛔ @sysadmin · node-x · отказ: правило rm-root: rm -rf / — {BASE}/incidents")  # no card: the alerts
+        f"⛔ @sysadmin · node-x · отказ: правило rm-root: rm -rf / — {BASE}/feed")  # no card: a line of the feed
     assert cabinet.state["alert-watch"] == 8
 
 

@@ -98,6 +98,8 @@ Terms used across the code, the instructions and these documents. Command names 
 
 **Incident (P-n).** A problem the monitor found on a server, with a number, a level (warn or crit), a timeline and the cards that work on it. The cabinet's Servers section shows it; the owner acknowledges or mutes it there.
 
+**Platform incident.** An incident P-n of the server `platform` («Платформа»): what the agents' host says about itself — a failed unit (`platform:unit:<unit>`), the Claude token's end (`platform:token:claude`), the monitor's fallback (`platform:monitor:fallback`), a release (`platform:release:<rev>`). `kd-alert` opens it through `monitor.push`; the cabinet gives each new one a card for @boss in `digipaddock-deploy` (labels `P-n`, `monitor:platform`). A repeat while it is open is a line in that card's thread. A unit's closes once the unit is no longer failed, the token's on a new token, the fallback's and a release's when their card is Done or Cancelled. Acknowledged or muted, it is silent in push and Telegram. It has no server page, no recheck and no handoff to the sysadmin.
+
 **Inbox.** Card status for work nobody has approved yet. Moving a card from `Inbox` to `To Do` is the owner's decision.
 
 **Kill switch.** A single root action that stops one power or one agent at once, for example removing a channel's permission file or disabling an agent. Agents know the kill switches but cannot run them.
@@ -110,7 +112,7 @@ Terms used across the code, the instructions and these documents. Command names 
 
 **Monitor.** Scheduled checks without an LLM that detect problems on managed servers (services, disks, certificates, logins, ports, updates) and wake the sysadmin when something needs attention.
 
-**Notice.** A message of a root service or an executor to the owner: a catalog key with parameters, posted to the card's thread (from `system:<source>`) or, without a card, the journal — a warn or critical one is a platform alert on the incidents page — with push by level. A critical one is also duplicated to Telegram as plain text.
+**Notice.** A message of a root service or an executor to the owner: a catalog key with parameters, posted to the card's thread (from `system:<source>`) or, without a card, the journal shown in «Лента» (its push leads to `/feed`) — with push by level. A critical one is also duplicated to Telegram as plain text. What the platform says about itself is no notice but a platform incident.
 
 **Nudge (wake-up).** A fixed line for an agent so it looks at the board, a card or a directive: a command in the board for an agent on the session host (in the card's thread, or in the agent's chat when there is no card), an agent that is not on the session host is not woken. Free text from one agent never reaches another this way.
 

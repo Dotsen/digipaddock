@@ -38,6 +38,7 @@ from kd.cabinet import api
 
 MONITOR_AGENT = "sysadmin"
 MONITOR_ACTOR = "system:monitor"
+PLATFORM = "platform"  # the agents' host's own incidents (kd.cabinet.platform_incidents.SERVER)
 READ_CAPABILITY = "monitor.read"  # an agent's right to the reads through kd-monitor-read
 LEVELS = {"ok": 0, "warn": 1, "crit": 2}
 STATUSES = ("open", "acknowledged", "resolved")
@@ -283,6 +284,8 @@ def _sync(s, item, now) -> dict:
             alias = _name(row.get("alias"), "alias", 64)
             if not ALIAS.fullmatch(alias):
                 raise ItemError("alias is a server alias")
+            if alias == PLATFORM:  # the agents' host is no server of the monitor (platform_incidents)
+                continue
             count = _count(row.get("unreachable_count", 0), "unreachable_count")
             names.append((alias, _free(row.get("host"), NAME_MAX), count))
         for alias, host, count in names:
@@ -318,6 +321,8 @@ def _sync(s, item, now) -> dict:
         if not isinstance(source, dict) or not isinstance(source.get("rows"), list):
             raise ItemError("a check is {server, check, rows}")
         server, check = _name(source.get("server"), "server"), _name(source.get("check"), "check")
+        if server == PLATFORM:
+            continue
         observed_at = utc(source.get("at", at), "check.at")
         previous = s._conn.execute('SELECT MAX(at) FROM server_checks WHERE server=? AND "check"=?',
                                   (server, check)).fetchone()[0]
@@ -411,9 +416,13 @@ def _problem(value) -> dict:
 
 
 def _open(s, item, now) -> dict:
+    from kd.cabinet import platform_incidents
+
     p = _problem(item.get("problem"))
     found = _find(s, p["key"])
     if found is not None:
+        if found["server"] == platform_incidents.SERVER:
+            platform_incidents.repeated(s, found, p, now)
         return {"incident": found["n"], "new": False}
     n = _next(s)
     s._conn.execute(
@@ -437,6 +446,8 @@ def _open(s, item, now) -> dict:
     from kd.cabinet import monitor_windows
 
     monitor_windows.link_marks(s, n, p["server"], p["check"], p["subject"], now)
+    if p["server"] == platform_incidents.SERVER:
+        platform_incidents.opened(s, n, p, now)
     return {"incident": n, "new": True}
 
 

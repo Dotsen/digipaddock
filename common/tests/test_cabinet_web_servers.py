@@ -38,31 +38,16 @@ def test_a_partner_gets_403_on_every_route(w):
         assert r.status_code == 403, (path, r.text)
 
 
-def _alert(w, level="critical", **params):
-    facts = {"host": "stage", "unit": "digipaddock-cabinet.service", "reason": "kd-cabinet: boom", **params}
-    return w.env.call("root", {"op": "notice.post", "source": "alert", "level": level, "key": "notice.alert.unit",
-                               "params": facts})["event"]
-
-
-def test_the_owner_reads_the_platforms_alerts_and_pages_them(w):
-    """The incidents page's block: where a push about an alert without a card leads."""
-    seqs = [_alert(w, reason=f"boom {n}") for n in range(3)]
+def test_the_platforms_alerts_are_incidents_and_their_old_list_is_gone(w):
+    """KD-9496: the incidents page lists a platform alert as a P-n of «platform»; ``/api/alerts`` is no route."""
+    unit = "digipaddock-cabinet.service"
+    w.env.call("root", {"op": "monitor.push", "items": [{"key": "p", "kind": "open", "problem": {
+        "key": f"platform:unit:{unit}", "server": "platform", "check": "unit", "subject": unit, "level": "crit",
+        "value": "kd-cabinet: boom", "text": "", "opened_at": AT}}]})
     w.login("owner")
-    page = w.client.get("/api/alerts", params={"limit": 2}).json()
-    assert [a["seq"] for a in page["items"]] == [seqs[2], seqs[1]] and page["next"] == seqs[1]
-    assert page["items"][0]["key"] == "notice.alert.unit" and page["items"][0]["params"]["reason"] == "boom 2"
-    assert page["items"][0]["level"] == "critical" and page["items"][0]["source"] == "alert"
-    page = w.client.get("/api/alerts", params={"limit": 2, "before": page["next"]}).json()
-    assert [a["seq"] for a in page["items"]] == [seqs[0]] and page["next"] is None
-    assert w.client.get("/api/alerts", params={"limit": 0}).status_code == 400
-
-
-def test_the_alerts_are_the_settings_holders_only(w):
-    _alert(w)
-    for name in ("anna", "ops"):  # a partner; a reader of the servers without the settings
-        other = w.other_client()
-        w.login(name, client=other)
-        assert other.get("/api/alerts").status_code == 403, name
+    page = w.client.get("/api/incidents/query", params={"server": "platform"}).json()
+    assert [(i["server"], i["assignee"]) for i in page["items"]] == [("platform", "@boss")]
+    assert w.client.get("/api/alerts").status_code == 404
 
 
 def test_a_reader_reads_but_does_not_act(w):

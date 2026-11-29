@@ -14,7 +14,7 @@
   import { actorName, describeEvent } from "../lib/events";
   import { errorText, t, type Key } from "../lib/i18n.svelte";
   import { onLiveEvent, watchAll } from "../lib/live.svelte";
-  import { cardFieldPattern, changeText, checkTitle, explanation, incidentActions, incidentAsk, levelText, quietState, resolutionText, thresholdLine, type IncidentAction } from "../lib/monitoring";
+  import { cardFieldPattern, changeText, checkTitle, explanation, incidentActions, incidentAsk, levelText, PLATFORM, quietState, resolutionText, serverName, thresholdLine, type IncidentAction } from "../lib/monitoring";
   import { MUTES, serverHref, touchesServers } from "../lib/servers";
   import { session } from "../lib/session.svelte";
   import { canOpenSpace } from "../lib/spaces";
@@ -73,7 +73,10 @@
   const content = $derived(!!i && i.check.startsWith("sec:"));
   const changes = $derived(i?.changes ?? {count:0, last_at:""});
   const acceptTitle = $derived(t(weakLogin ? "mon.accept_login_event" : "trust.button.accept"));
-  const actions = $derived(ask ? incidentActions(ask, {canTrust, canRevoke, canAct, quiet:!!quiet}).map(action => ({
+  const platform = $derived(i?.server === PLATFORM);
+  // the platform's incidents are @boss's work: never handed to the sysadmin
+  const canHandoff = $derived(availableProjects.length > 0 && !platform);
+  const actions = $derived(ask ? incidentActions(ask, {canTrust, canRevoke, canAct, quiet:!!quiet, platform}).map(action => ({
     id: action, icon: ICONS[action], text: actionText(action), ...(action === "accept" ? {tone: "good" as const} : {}),
   })) : []);
   onMount(() => {
@@ -174,8 +177,8 @@
             {:else if ask.step === "confirm_change"}
               {#if canTrust}<button class="btn primary" disabled={busy} aria-haspopup="dialog" onclick={() => onAction("accept")}>{t("mon.ask.yes")}</button>{/if}
               {#if canRevoke}<button class="btn" disabled={busy} aria-haspopup="dialog" onclick={() => onAction("revoke")}>{t("trust.button.revoke")}</button>{/if}
-              {#if availableProjects.length}<button class="btn warn" disabled={busy} aria-haspopup="dialog" onclick={() => startHandoff(t("mon.handoff"), t("mon.ask.not_mine"))}>{t("mon.ask.no")}</button>{/if}
-            {:else if ask.step !== "accepting" && availableProjects.length}
+              {#if canHandoff}<button class="btn warn" disabled={busy} aria-haspopup="dialog" onclick={() => startHandoff(t("mon.handoff"), t("mon.ask.not_mine"))}>{t("mon.ask.no")}</button>{/if}
+            {:else if ask.step !== "accepting" && canHandoff}
               {@const followup = ask.step === "review_report"}
               <button class="btn" class:primary={followup} disabled={busy} aria-haspopup="dialog"
                 onclick={() => startHandoff(t(followup ? "mon.create_followup" : "mon.handoff"))}>{t(followup ? "mon.create_followup" : "mon.handoff")}</button>
@@ -189,7 +192,7 @@
     </section>
     <section class="monitor-summary">
       <dl class="monitor-facts">
-        <div><dt>{t("incident.server")}:</dt><dd><a href={serverHref(i.server)}>{i.server}</a></dd></div>
+        <div><dt>{t("incident.server")}:</dt><dd>{#if platform}{serverName(i.server)}{:else}<a href={serverHref(i.server)}>{i.server}</a>{/if}</dd></div>
         <div><dt>{t("mon.started")}</dt><dd><time datetime={i.opened_at}>{exactWhen(i.opened_at)}</time></dd></div>
         <div><dt>{t("mon.last_confirmed")}</dt><dd>
           {#if i.confirmation_at || i.status !== "resolved"}<time datetime={i.confirmation_at || i.last_seen}>{exactWhen(i.confirmation_at || i.last_seen)}</time>

@@ -132,6 +132,20 @@ def test_a_hung_or_missing_add_repo_is_an_error(reg):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups")
+def _gone(pid):
+    """Dead: no such process, or a zombie — in a pid namespace of its own (the ci units) an orphan killed there
+    waits for an init that does not reap it, and ``kill(pid, 0)`` still finds it."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except OSError:
+        return True
+
+
 def test_spawn_kills_the_whole_group_on_timeout(tmp_path):
     """git under runuser under bash: a timeout kills the grandchildren too, the pipes close, the run returns."""
     marker = tmp_path / "child.pid"
@@ -142,9 +156,7 @@ def test_spawn_kills_the_whole_group_on_timeout(tmp_path):
     assert time.monotonic() - started < 15
     child = int(marker.read_text().strip())
     for _ in range(50):
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
+        if _gone(child):
             break
         time.sleep(0.1)
     else:

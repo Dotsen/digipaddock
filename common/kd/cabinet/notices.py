@@ -1,13 +1,12 @@
 """Notices: what root services and executors tell people, in the cabinet instead of the Pult.
 
-``notice.post {source, level, key, params, card?}`` writes one; ``notice.list {before?, limit?}`` reads the
-platform's own alerts — warn and critical notices without a card, newest first — for the incidents page, where a
-push about one leads (people with ``settings``, the feed's rule for them, and root). The text is a catalog key with flat parameters
+``notice.post {source, level, key, params, card?}`` writes one. The text is a catalog key with flat parameters
 (spec section 8), rendered in the reader's language. With a card the notice is a ``notice`` message of the card's
 thread from ``system:<source>`` (written ``via`` the notice, so the feed and the history show it once); with or
-without one it is a ``notice`` event, which the notifier pushes by level. Root posts for the platform (an alert, the
-monitor's fallback, watch); the exec user and the Forgejo executor's user only their own source, on a card, never
-``critical``.
+without one it is a ``notice`` event, which the notifier pushes by level, and the feed lists. Root posts for the
+platform (an alert, the monitor's fallback, watch, a release); the exec user and the Forgejo executor's user only
+their own source, on a card, never ``critical``. A release's warn or critical notice without a card is no notice:
+it opens its platform incident P-n (``platform_incidents``), as kd-alert's failures do.
 """
 
 import json
@@ -23,7 +22,6 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 PARAMS_MAX = 16
 PARAM_MAX = 2000
 PARAMS_BYTES = 4096
-LIST_DEFAULT, LIST_MAX = 20, 100
 
 
 def _invalid(message):
@@ -61,6 +59,12 @@ def _post(ctx, principal, request):
         raise api.ApiError("refused", f"{principal.kind} posts info and warn notices on a card only")
     if card_id and not (isinstance(card_id, str) and api.CARD.fullmatch(card_id)):
         raise _invalid("card is KD-<n>")
+    if source == "release" and not card_id:
+        from kd.cabinet import platform_incidents
+
+        opened = platform_incidents.from_notice(ctx.store, key=key, level=level, params=params, now=ctx.now())
+        if opened is not None:
+            return {"event": None, "message": None, "incident": opened["incident"]}
     try:
         return post_in_tx(ctx.store, source=source, level=level, key=key, params=params, card=card_id)
     except store.NotFound:
@@ -85,28 +89,5 @@ def post_in_tx(s, *, source: str, level: str, key: str, params: dict, card: str 
     return {"event": event, "message": message}
 
 
-def _count(value, name, low, high=None):
-    if isinstance(value, bool) or not isinstance(value, int) or value < low or (high is not None and value > high):
-        raise _invalid(f"{name} is a number from {low}" + (f" to {high}" if high is not None else ""))
-    return value
-
-
-def _list(ctx, principal, request):
-    """The platform's alerts, a page of them: ``next`` is the ``before`` of the older page, None at the end."""
-    api._require(ctx, principal, "settings")
-    limit = _count(request.get("limit", LIST_DEFAULT), "limit", 1, LIST_MAX)
-    before = request.get("before")
-    if before is not None:
-        _count(before, "before", 0, store.SEQ_MAX)
-    events = ctx.store.platform_notices(before, limit)
-    items = [
-        {"seq": e["seq"], "ts": e["ts"], "source": e["payload"].get("source", ""), "level": e["payload"].get("level"),
-         "key": e["payload"].get("key", ""), "params": e["payload"].get("params") or {}}
-        for e in events
-    ]
-    more = len(items) == limit and bool(ctx.store.platform_notices(items[-1]["seq"], 1))
-    return {"items": items, "next": items[-1]["seq"] if more else None}
-
-
-OPS = {"notice.post": (frozenset(SOURCES), _post), "notice.list": (api.ROOTISH | {"user"}, _list)}
+OPS = {"notice.post": (frozenset(SOURCES), _post)}
 api.OPS.update(OPS)  # the board API serves it (api imports this module at its end)

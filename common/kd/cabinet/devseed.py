@@ -741,10 +741,11 @@ def _monitoring(svc) -> None:
     api.dispatch(svc.ctx, root, {"op": "monitor.push", "items": [{"key": "seed:monitor", "kind": "sync", "at": now,
         "servers": [{"alias": "web-1", "host": "192.0.2.1", "unreachable_count": 0},
                     {"alias": "db-1", "host": "192.0.2.2", "unreachable_count": 0}], "checks": checks, "trust": trust}]})
-    # the platform's own alert, with no card: the incidents page lists it above the incidents
-    api.dispatch(svc.ctx, root, {"op": "notice.post", "source": "alert", "level": "critical", "key": "notice.alert.unit",
-                                 "params": {"host": "factory-1", "unit": "digipaddock-mirror.service",
-                                            "reason": "kd-mirror: git fetch: timed out"}})
+    # the platform's own alert: an incident of the server «platform» with its card for the coordinator (KD-9496)
+    unit, reason = "digipaddock-mirror.service", "kd-mirror: git fetch: timed out"
+    api.dispatch(svc.ctx, root, {"op": "monitor.push", "items": [{"key": "seed:platform", "kind": "open", "problem": {
+        "key": f"platform:unit:{unit}", "server": "platform", "check": "unit", "subject": unit, "level": "crit",
+        "value": reason, "text": f"factory-1 · {unit}: {reason}", "opened_at": now}}]})
 
 
 def _seed(svc, clock) -> None:

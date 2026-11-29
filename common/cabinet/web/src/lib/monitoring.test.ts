@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "./i18n.svelte";
-import { activeCards, activeIncidents, cardFieldPattern, changeText, checkTitle, explanation, incidentActions, incidentAsk, needsAttention, notificationText, quietState } from "./monitoring";
+import { activeCards, activeIncidents, cardFieldPattern, changeText, checkTitle, explanation, incidentActions, incidentAsk, needsAttention, notificationText, quietState, serverName } from "./monitoring";
 import { describeEvent } from "./events";
 import type { Incident, LinkedCard, ServerCheck, TrustDecision } from "./types";
 
@@ -143,6 +143,10 @@ describe("incidentActions (KD-9189, V2)", () => {
   it("keeps reminders and the recheck to who may act on incidents", () => {
     expect(incidentActions({step:"wait_recovery"}, {...all, canTrust:false, canAct:false})).toEqual(["link"]);
   });
+  it("offers no recheck on a platform incident: no managed server stands behind it (KD-9496)", () => {
+    expect(incidentActions(card, {...all, platform:true})).toEqual(["accept", "quiet", "link"]);
+    expect(incidentActions({step:"wait_recovery"}, {...all, canTrust:false, quiet:true, platform:true})).toEqual(["unquiet", "link"]);
+  });
   it("turns reminders back on when they are off", () => {
     expect(incidentActions({step:"investigating"}, {...all, canTrust:false, quiet:true})).toEqual(["unquiet", "recheck", "link"]);
   });
@@ -165,5 +169,12 @@ describe("changeText and quietState (KD-9189)", () => {
     expect(quietState({status:"open", muted_until:"2026-10-23T11:00:00Z"} as Incident, now)).toBeNull();
     expect(quietState({status:"open", muted_until:"2026-10-24T12:00:00Z"} as Incident, now)).toEqual({until:"2026-10-24T12:00:00Z"});
     expect(quietState({status:"acknowledged", muted_until:"2026-10-24T12:00:00Z"} as Incident, now)).toEqual({until:"closed"});
+  });
+});
+
+describe("serverName (KD-9496)", () => {
+  it("names the platform «Платформа» and keeps a managed server by its alias", () => {
+    expect(serverName("platform")).toBe("Платформа");
+    expect(serverName("example-stage")).toBe("example-stage");
   });
 });

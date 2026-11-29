@@ -50,62 +50,12 @@ def _person(user):
     return api.Principal("user", -1, user)
 
 
-def _alerts(env, user="owner", **over):
-    return api.dispatch(env.ctx, env.principal(user) if user == "root" else _person(user),
-                        {"op": "notice.list", **over})
-
-
-def test_the_platforms_alerts_are_its_warn_and_critical_notices_without_a_card_newest_first(env):
-    """What the incidents page lists: a push about one of them leads there, not to the feed."""
-    unit = {"host": "stage", "unit": "digipaddock-cabinet.service", "reason": "kd-cabinet: boom"}
-    card = env.card(project="admin", assignee="@sysadmin")
-    first = env.call("root", _notice())["event"]
-    env.call("root", _notice(source="release", level="info", key="notice.release.healthy", params={"release": "r1"}))
-    env.call("digi-exec", _exec_result(card.id))
-    env.call("root", _notice(source="alert", level="warn", key="notice.alert.unit", params=unit, card=card.id))
-    last = env.call("root", _notice(source="alert", level="critical", key="notice.alert.unit", params=unit))["event"]
-    out = _alerts(env)
-    assert [a["seq"] for a in out["items"]] == [last, first] and out["next"] is None
-    assert out["items"][0] == {"seq": last, "ts": env.now, "source": "alert", "level": "critical",
-                               "key": "notice.alert.unit", "params": unit}
-    assert out["items"][1]["source"] == "watch" and out["items"][1]["level"] == "warn"
-    assert _alerts(env, "root")["items"] == out["items"]
-
-
-def test_the_alerts_page_by_the_sequence_number(env):
-    seqs = [env.call("root", _notice(params={"n": n}))["event"] for n in range(5)]
-    page = _alerts(env, limit=2)
-    assert [a["seq"] for a in page["items"]] == seqs[:2:-1] and page["next"] == seqs[3]
-    page = _alerts(env, limit=2, before=page["next"])
-    assert [a["seq"] for a in page["items"]] == [seqs[2], seqs[1]] and page["next"] == seqs[1]
-    page = _alerts(env, limit=2, before=page["next"])
-    assert [a["seq"] for a in page["items"]] == [seqs[0]] and page["next"] is None
-    whole = _alerts(env, limit=5)  # a page exactly as long as what is left ends the list
-    assert [a["seq"] for a in whole["items"]] == seqs[::-1] and whole["next"] is None
-    for bad in ({"limit": 0}, {"limit": 101}, {"limit": True}, {"before": -1}, {"before": "5"}, {"before": 10**20}):
-        with pytest.raises(api.ApiError) as exc:
-            _alerts(env, **bad)
-        assert exc.value.kind == "invalid", bad
-
-
-def test_the_alerts_are_read_with_the_settings_only(env):
-    """The rule the feed has for the platform's notices: a partner and a viewer never see them."""
-    env.call("root", _notice())
-    for user in ("anna", "vera"):
-        with pytest.raises(api.ApiError) as exc:
-            _alerts(env, user)
-        assert exc.value.kind == "refused", user
-    assert _code(env, "digi-exec", {"op": "notice.list"}) == "refused"
-
-
-def test_the_alerts_are_found_by_their_own_index(env):
-    """The journal grows by tens of thousands of events without a card; the page reads only the notices."""
-    names = {r[0] for r in env.store._conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
-    assert "events_platform_notice" in names
-    env.call("root", _notice())
-    plan = " ".join(str(r[-1]) for r in env.store._conn.execute(
-        "EXPLAIN QUERY PLAN " + store.PLATFORM_NOTICES, (10**9, 5)))
-    assert "events_platform_notice" in plan
+def test_the_platforms_alerts_are_no_list_of_notices_any_more(env):
+    """KD-9496: the platform's alerts are incidents P-n; the incidents page reads no notices."""
+    assert "notice.list" not in api.OPS
+    with pytest.raises(api.ApiError) as exc:
+        api.dispatch(env.ctx, _person("owner"), {"op": "notice.list"})
+    assert exc.value.kind in ("invalid", "unknown", "not_found")
 
 
 def test_a_card_notice_is_a_thread_message_and_one_event(env):
@@ -198,8 +148,8 @@ def test_critical_notice_pushes_now_even_in_quiet_hours(env):
     env.call("root", _notice(source="alert", level="critical", key="notice.alert.unit", params=params))
     ids = n.on_event(_last_notice(env))
     (row,) = [env.store.notification(i) for i in ids]
-    # the platform's own alert has no card: it leads to the alerts on the incidents page, never to the feed
-    assert row["user"] == "owner" and row["due"] == env.now and row["url"] == notify.ALERTS_URL == "/incidents"
+    # a notice without a card leads to the feed (the platform's own alerts are incidents P-n)
+    assert row["user"] == "owner" and row["due"] == env.now and row["url"] == notify.FEED_URL == "/feed"
     assert row["title"] == i18n.t("ru", "push.notice.critical", card="")
     assert row["body"] == i18n.t("ru", "notice.alert.unit", **params)
 
@@ -211,7 +161,7 @@ def test_a_batched_platform_notice_is_no_line_of_the_monitors_batch(env):
     env.call("root", _notice())
     ids = n.on_event(_last_notice(env))
     (row,) = [env.store.notification(i) for i in ids]
-    assert row["kind"] == "batch" and row["tag"] == "batch" and row["url"] == notify.ALERTS_URL
+    assert row["kind"] == "batch" and row["tag"] == "batch" and row["url"] == notify.FEED_URL
     assert row["title"] == i18n.t("ru", "push.batch.title", count=1)
 
 

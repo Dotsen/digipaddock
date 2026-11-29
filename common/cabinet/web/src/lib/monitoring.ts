@@ -8,6 +8,11 @@ export const activeCards = (cards: LinkedCard[]) => cards.filter(c => !["Done", 
 export const cardFieldPattern = (prefix: string) =>
   [...prefix].map(c => (/[A-Z]/.test(c) ? `[${c}${c.toLowerCase()}]` : c)).join("") + "-[0-9]+";
 export const activeIncidents = (items: Incident[]) => items.filter(i => i.status !== "resolved");
+
+/** The platform's own incidents (an agents' host unit, the Claude token, a release) — no managed server
+ * stands behind them: no server page, no recheck, no handoff to the sysadmin; their card is @boss's. */
+export const PLATFORM = "platform";
+export const serverName = (server: string) => server === PLATFORM ? t("mon.server.platform") : server;
 export const isDiagnostic = (check: string) => check.startsWith("gate:") || check === "health";
 export const needsAttention = (c: ServerCheck) => c.freshness !== "disabled" &&
   (c.level !== "ok" || ["stale", "error", "unknown"].includes(c.freshness ?? "fresh"));
@@ -85,14 +90,15 @@ export function incidentAsk(page: Pick<IncidentPage, "incident" | "cards" | "acc
 export type IncidentAction = "accept" | "revoke" | "quiet" | "unquiet" | "recheck" | "link";
 
 export function incidentActions(
-  ask: Ask, may: { canTrust: boolean; canRevoke?: boolean; canAct: boolean; quiet: boolean },
+  ask: Ask, may: { canTrust: boolean; canRevoke?: boolean; canAct: boolean; quiet: boolean; platform?: boolean },
 ): IncidentAction[] {
   if (ask.step === "closed") return [];
   const out: IncidentAction[] = [];
   if (may.canTrust && ask.step !== "confirm_change" && ask.step !== "accepting") out.push("accept");
   // a login by a key whose access is gone — offered beside accept, never instead of the question's buttons
   if (may.canRevoke && ask.step !== "confirm_change" && ask.step !== "accepting") out.push("revoke");
-  if (may.canAct) out.push(may.quiet ? "unquiet" : "quiet", "recheck");
+  if (may.canAct) out.push(may.quiet ? "unquiet" : "quiet");
+  if (may.canAct && !may.platform) out.push("recheck");
   out.push("link");
   return out;
 }

@@ -155,13 +155,6 @@ def utcnow() -> str:
 
 
 SEQ_MAX = 2**63 - 1  # past any sequence number: "from the newest"
-# the platform's alerts — warn and critical notices without a card; ``kind = 'notice' AND card = ''`` is the
-# condition of the index events_platform_notice (schema v46), word for word. The index is named: left to itself
-# SQLite takes events_card, which walks every event without a card
-PLATFORM_NOTICES = ("SELECT seq, ts, actor, kind, card, payload FROM events INDEXED BY events_platform_notice"
-                    " WHERE kind = 'notice' AND card = ''"
-                    " AND seq < ? AND json_extract(payload, '$.level') IN ('warn', 'critical')"
-                    " ORDER BY seq DESC LIMIT ?")
 _SPACES = re.compile(r"\s+")
 
 
@@ -441,12 +434,6 @@ class Store:
             "SELECT seq, ts, actor, kind, card, thread, payload FROM events WHERE seq<? ORDER BY seq DESC LIMIT ?",
             (seq, limit),
         ).fetchall()
-        return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]
-
-    def platform_notices(self, before: Optional[int] = None, limit: int = 20) -> List[dict]:
-        """The platform's own alerts, newest first, before ``before`` (exclusive): notices without a card of
-        level warn or critical — a failed unit, the monitor's fallback, a release or a factory operation."""
-        rows = self._conn.execute(PLATFORM_NOTICES, (SEQ_MAX if before is None else before, limit)).fetchall()
         return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]
 
     def card_events(self, card_id: str, limit: int = 1000) -> List[dict]:

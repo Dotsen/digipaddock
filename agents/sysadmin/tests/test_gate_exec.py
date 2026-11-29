@@ -262,6 +262,20 @@ def test_mysql_plain_sql_allowed(sql):
     assert gate.check("mysql -e '%s'" % sql).argv[0] == "mysql"
 
 
+def _gone(pid):
+    """Мёртв: процесса нет или он зомби — в своём пространстве pid (ci-юниты) убитый сирота ждёт init,
+    который его не забирает, и ``kill(pid, 0)`` его ещё находит."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:
+        with open("/proc/%d/stat" % pid, encoding="ascii") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except OSError:
+        return True
+
+
 @POSIX
 def test_run_limited_kills_grandchildren_on_timeout(tmp_path):
     pidfile = tmp_path / "pid"
@@ -273,9 +287,7 @@ def test_run_limited_kills_grandchildren_on_timeout(tmp_path):
     assert result.timed_out
     pid = int(pidfile.read_text())
     for _ in range(50):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if _gone(pid):
             break
         time.sleep(0.1)
     else:

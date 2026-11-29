@@ -72,14 +72,15 @@ HINDSIGHT = "hindsight"  # kd-usage's category of the Hindsight server's own cal
 CURSOR, REMINDERS, DIGESTS = "notify-cursor", "notify-reminders", "notify-digests"
 BODY_MAX = 200
 CHAT_DELAY = 2  # seconds a chat reply waits for the person's open chat to read it before it is pushed
-# where a push leads when its event has no page of its own — never the feed, which is the journal: the platform's
-# own alerts are listed on the incidents page, a batch of several cards is the board, the digest the dashboard
-ALERTS_URL = "/incidents"
+# where a push leads when its event has no page of its own: a notice without a card is a line of the feed (the
+# platform's own alerts are incidents P-n, KD-9496), a batch of several cards is the board, the digest the dashboard
+FEED_URL = "/feed"
 BOARD_URL = "/board"
 DASHBOARD_URL = "/"
 SKIP_LIMIT = 3  # events in a row the notifier may skip on its own failure before it stops
 
 
+PLATFORM = "platform"  # the agents' host's incidents (kd.cabinet.incidents.PLATFORM)
 DIGEST_CRIT = 5  # open crit incidents the digest names
 INCIDENTS_KEY = "push.digest.body.incidents"
 
@@ -632,7 +633,7 @@ class Notifier:
                 tag=f"notice:{payload.get('source', '')}",
                 title=i18n.t(person["lang"], f"push.{kind}", card=f" · {card.id}" if card is not None else ""),
                 body=(i18n.render(person["lang"], payload) or "")[:BODY_MAX],
-                url=config.card_url("", card.id) if card is not None else ALERTS_URL,
+                url=config.card_url("", card.id) if card is not None else FEED_URL,
                 now=now,
                 loud=kind in LOUD,
             )
@@ -667,8 +668,9 @@ class Notifier:
         """The monitor's incident P-n: a new crit, warn -> crit and a failed fix push ``incident.critical``
         right away, quiet hours or not; a new warn is a line of the half-hour batch (``monitor.warning``). The rest
         stays in the feed: better, fixed, a rise within warn, the closing, an incident the monitor's import brought.
-        Acknowledged or muted is silent but for crit and a failed fix; resolved by now (the monitor's queue sent late)
-        is silent. Told: active people with ``servers.read``."""
+        Acknowledged or muted is silent but for crit and a failed fix — a platform incident's mute silences all of it,
+        a worse level too (KD-9496); resolved by now (the monitor's queue sent late) is silent. Told: active people
+        with ``servers.read``."""
         if payload.get("imported"):
             return []
         row = self._conn.execute(
@@ -678,6 +680,8 @@ class Notifier:
             return []
         change, level = event["kind"][len("incident."):], payload.get("level")
         silent = row["status"] == "acknowledged" or row["muted_until"] > event["ts"]
+        if silent and row["server"] == PLATFORM:
+            return []
         if change == "opened":
             if silent or level not in ("warn", "crit"):
                 return []

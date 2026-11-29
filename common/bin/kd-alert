@@ -1,32 +1,38 @@
 #!/usr/bin/env python3
-"""kd-alert <name> — a failed unit tells people: a notice in the cabinet, the critical ones also in Telegram.
+"""kd-alert <name> — a failed unit tells people: an incident P-n of the platform in the cabinet (KD-9496).
 
 digipaddock-alert@<name>.service runs it as root from ``OnFailure=`` of the units that may fail unattended: the board's
 timers, the release, the cabinet itself, the session host, the monitor. The failed unit is ``MONITOR_UNIT`` (systemd
 passes the failed run's facts, systemd >= 251) or the one named by <name>; the reason is read from that run's
-journal. What it posts:
+journal. What it opens, through ``monitor.push`` as root, on the server ``platform`` (kd.cabinet.platform_incidents):
 
-- a unit's failure: one ``critical`` notice ``notice.alert.unit {host, unit, reason}`` without a card;
-- kd-monitor's fallback (exit 3: the sysadmin could not be woken): its 🔴 lines as one ``critical`` notice, the
-  lines "accepted: …" (baselines changed past the agent) and its other lines as ``info`` notices; a monitor error
-  ("error: …") is a unit failure.
+- a unit's failure: the ``crit`` incident ``platform:unit:<unit>``, its text ``notice.alert.unit {host, unit, reason}``;
+- kd-monitor's fallback (exit 3: the sysadmin could not be woken): its 🔴 lines as the ``crit`` incident
+  ``platform:monitor:fallback``; the lines "accepted: …" (baselines changed past the agent) and its other lines stay
+  ``info`` notices of the feed; a monitor error ("error: …") is a unit failure.
 
-Telegram is only the duplicate of a ``critical`` notice: plain text with a link to the cabinet's alerts (the incidents page), while
-/etc/digipaddock/pult.env exists (root 0600). The cabinet away or Telegram away never stops the other; nothing
-delivered — the text goes to stderr (the journal). At most once in 60 min per name (a stamp in /run/digipaddock);
-the monitor's fallback neither checks nor sets it (the monitor dedups by event). A bad name exits 2, anything else 0.
+The cabinet dedups: the same failure while its P-n is open is that P-n (a line of its card), and its Telegram copy is
+the watch's (below) — one failure, one message. Only a cabinet that did not take the incident has kd-alert send
+Telegram itself: plain text with a link to the incidents page, while /etc/digipaddock/pult.env exists (root 0600), at
+most once in 60 min per name (a stamp in /run/digipaddock; the monitor's fallback neither checks nor sets it — the
+monitor dedups by event). Nothing delivered — the text goes to stderr (the journal). A bad name exits 2, anything
+else 0.
 
-kd-alert --watch — every minute (digipaddock-alert-watch.timer, root): the Telegram duplicate of what the cabinet cannot send
-itself, the token being root's:
+kd-alert --watch — every minute (digipaddock-alert-watch.timer, root): what the cabinet cannot do itself, the token
+and systemd being root's:
 
 - a cabinet that does not answer in CABINET_TIMEOUT twice in a row while its socket is up (a stopped socket is the
   owner's switch, one miss a restart): "the cabinet does not answer", at most once in 60 min;
+- the platform's own incidents: the host's Claude token as ``platform:token:claude`` (warn from day 335 of its year,
+  crit in its last 7 days and after it; a new token closes it), and a ``platform:unit:<unit>`` closed once its unit is
+  not failed and has not failed again for UNIT_QUIET (a flapping unit stays one P-n);
 - since the last pass (the journal's seq in the cabinet's state ``alert-watch``; the first pass starts at its end): an
-  agent's session that failed — not ``host_restart``, the host's own failure is its unit's alert — and a server
-  command the denylist refused (``notice.exec.denied``, ``notice.exec.batch_denied``), in one message, each with
-  its link. The pass moves on whether Telegram took it or not: the cabinet keeps them, the journal the text;
-- every new critical incident of the monitor: opened crit, or warn -> crit (``incident.worse`` at crit; a
-  warn never worsens to anything else), with its page — the owner's test alert as well. An imported one is history.
+  agent's session that failed — not ``host_restart``, the host's own failure is its unit's incident — and a server
+  command the denylist refused (``notice.exec.denied``, ``notice.exec.batch_denied``), in one Telegram message, each
+  with its link. The pass moves on whether Telegram took it or not: the cabinet keeps them, the journal the text;
+- every new critical incident: opened crit, or warn -> crit (``incident.worse`` at crit; a warn never worsens to
+  anything else), with its page — the owner's test alert as well; an imported one is history, and a platform
+  incident acknowledged or muted («Принять», «Заглушить») is silent.
 """
 import os
 import json
@@ -76,7 +82,15 @@ TOKEN_EXPIRED_KEY = "notice.alert.claude_token_expired"
 TOKEN_LIFETIME_DAYS = 365
 TOKEN_WARN_DAYS = 335
 TOKEN_CRITICAL_DAYS = 7
-TOKEN_EVERY = 24 * 60 * 60
+# the platform's incidents in the cabinet (kd.cabinet.platform_incidents)
+PLATFORM = "platform"
+UNIT_INCIDENT = "platform:unit:"
+TOKEN_INCIDENT = "platform:token:claude"
+FALLBACK_INCIDENT = "platform:monitor:fallback"
+UNIT_QUIET = 15 * 60  # a unit's P-n closes once it ran this long without failing again
+VALUE_MAX = 200  # the cabinet's incident value
+LEVEL = {"critical": "crit", "warn": "warn"}
+FEED_PATH = "/feed"  # where a notice without a card is a line (kd.cabinet.notify.FEED_URL)
 
 
 def read_journal(unit, invocation=None):
@@ -137,6 +151,41 @@ def cabinet_poster():
         source, level, key, params, client=client.Client(timeout=CABINET_TIMEOUT))
 
 
+def iso(moment):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+
+
+def incident_item(key, check, subject, level, value, text, now, tag):
+    """One ``open`` item of ``monitor.push`` for the platform's incident ``key``; ``tag`` keeps the item's own key
+    apart from another run's (the cabinet answers a key it applied once with its first result)."""
+    return {"key": f"alert:{tag}:{int(now * 1000)}"[:128], "kind": "open", "problem": {
+        "key": key, "server": PLATFORM, "check": check, "subject": subject, "level": level,
+        "value": value.split("\n", 1)[0][:VALUE_MAX], "text": text[:PARAM_CHARS], "opened_at": iso(now)}}
+
+
+def cabinet_opener():
+    """``monitor.push`` of one item as root → its result, None — the cabinet did not take it (a line in the
+    journal says why); None as the opener — the cabinet's code is not on this host."""
+    _common()
+    try:
+        from kd.cabinet import client  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 — no cabinet here
+        return None
+
+    def push(item):
+        try:
+            (result,) = client.Client(timeout=CABINET_TIMEOUT).call({"op": "monitor.push", "items": [item]})["results"]
+        except (client.CabinetError, OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"kd-alert: the incident is not opened ({getattr(exc, 'kind', type(exc).__name__)}: {exc})",
+                  file=sys.stderr)
+            return None
+        if result.get("error"):
+            print(f"kd-alert: the incident is not opened ({result['error']})", file=sys.stderr)
+            return None
+        return result
+    return push
+
+
 def pult_sender():
     _common()
     try:
@@ -155,7 +204,7 @@ def cabinet_origin():
         return ""
 
 
-ALERTS_PATH = "/incidents"  # where the cabinet lists the platform's alerts (kd.cabinet.notify.ALERTS_URL)
+ALERTS_PATH = "/incidents"  # the platform's incidents among the rest: a copy without its P-n leads there
 
 
 def alerts_link():
@@ -229,8 +278,9 @@ def _failed_unit(name, env):
     return f"{name}.service"
 
 
-def relayed(event):
-    """(text, link path) of a journal event the watch duplicates, or None."""
+def relayed(event, quiet=frozenset()):
+    """(text, link path) of a journal event the watch duplicates, or None; ``quiet`` — the platform's incidents
+    acknowledged or muted now, whose openings and worse levels stay silent."""
     payload = event.get("payload") or {}
     card = event.get("card") or ""
     if event.get("kind") == "session.changed":
@@ -243,13 +293,17 @@ def relayed(event):
             text = render("sys.session.failed", {"agent": f"@{agent}", "error": payload.get("error") or "?"})
         return text, f"/cards/{card}" if card else f"/agents/{agent}"
     if event.get("kind") == "notice" and payload.get("key") in DENIED:
-        return render(payload["key"], payload.get("params") or {}), f"/cards/{card}" if card else ALERTS_PATH
+        return render(payload["key"], payload.get("params") or {}), f"/cards/{card}" if card else FEED_PATH
     if event.get("kind") in CRITICAL and payload.get("level") == "crit" and not payload.get("imported"):
         pid = str(payload.get("id") or "?")
+        if pid in quiet:
+            return None
         if event["kind"] == "incident.opened":
             subject = payload.get("subject") or ""
             check = str(payload.get("check") or "?") + (f" {subject}" if subject not in ("", "-") else "")
-            text = render(CRITICAL[event["kind"]], {"id": pid, "server": payload.get("server") or "?", "check": check,
+            server = payload.get("server") or "?"
+            server = render("mon.server.platform", {}) if server == PLATFORM else server
+            text = render(CRITICAL[event["kind"]], {"id": pid, "server": server, "check": check,
                                                     "value": payload.get("value") or ""})
         else:
             text = render(CRITICAL[event["kind"]], {"id": pid, "value": payload.get("value") or ""})
@@ -267,36 +321,70 @@ def claude_token_age():
         return None
 
 
-def token_notice(call, now, stamp_dir, duplicate, host, base, age, stderr):
-    """a notice from TOKEN_WARN_DAYS of the token's year (warn), critical in its last TOKEN_CRITICAL_DAYS
-    days and after it (expired) with the Telegram duplicate; each once in 24 h per state, the duplicate's stamp only
-    when it went out. A cabinet error is a line, never the watch's failure."""
-    days = age()
-    if days is None or days < TOKEN_WARN_DAYS:
-        return
-    expired = days >= TOKEN_LIFETIME_DAYS
-    level = "critical" if days >= TOKEN_LIFETIME_DAYS - TOKEN_CRITICAL_DAYS else "warn"
-    state, key = ("expired", TOKEN_EXPIRED_KEY) if expired else (level, TOKEN_KEY)
-    params = {"host": host, "days": max(0, TOKEN_LIFETIME_DAYS - int(days)), "command": host_command("kd-secret")}
-    if level == "critical":  # the copy first: a cabinet that is down must not hold it back
-        sent = os.path.join(str(stamp_dir), f"claude-token-{state}-telegram")
-        if not recent(sent, now, TOKEN_EVERY) and duplicate(render(key, params) + (f"\n{base}{ALERTS_PATH}" if base else "")):
-            touch(sent, now)
-    stamp = os.path.join(str(stamp_dir), f"claude-token-{state}")
-    if recent(stamp, now, TOKEN_EVERY):
-        return
+def unit_failed(unit):
+    """Whether systemd holds ``unit`` failed; a name that is no unit's or no answer counts as failed — nothing is
+    closed blind."""
+    if not UNIT_RE.fullmatch(str(unit)):
+        return True
     try:
-        call({"op": "notice.post", "source": "alert", "level": level, "key": key, "params": params})
-    except Exception as exc:  # noqa: BLE001 — only the cabinet's own errors; a bug fails the unit (its alert)
-        if not hasattr(exc, "kind"):
-            raise
-        print(f"kd-alert watch: the Claude token's notice is not posted ({exc.kind}: {exc})", file=stderr)
-        return
-    touch(stamp, now)
+        return subprocess.run(["systemctl", "is-failed", "--quiet", unit], timeout=20).returncode == 0
+    except Exception:  # noqa: BLE001 — no systemd here
+        return True
+
+
+def resolve_item(row, now):
+    return {"key": f"alert-watch:resolve:{row['id']}", "kind": "resolve", "problem_key": row["key"],
+            "opened_at": row["opened_at"], "at": iso(now)}
+
+
+def platform_pass(call, now, host, age, failed, stderr):
+    """The platform's incidents the watch keeps → the ids acknowledged or muted now, which the relay keeps silent.
+
+    The Claude token: warn from TOKEN_WARN_DAYS of its year, crit in its last TOKEN_CRITICAL_DAYS days and after it —
+    pushed when there is no open P-n of it or it is to rise to crit, closed by a new token; a unit's P-n closes once
+    the unit is not failed and has not failed again for UNIT_QUIET. A cabinet error is a line, never the watch's
+    failure."""
+    def cabinet(request, what):
+        try:
+            return call(request)
+        except Exception as exc:  # noqa: BLE001 — only the cabinet's own errors; a bug fails the unit (its alert)
+            if not hasattr(exc, "kind"):
+                raise
+            print(f"kd-alert watch: {what} ({exc.kind}: {exc})", file=stderr)
+            return None
+
+    found = cabinet({"op": "incident.list", "server": PLATFORM, "limit": 500}, "the platform's incidents are not read")
+    if found is None:
+        return frozenset()
+    rows, stamp = found["items"], iso(now)
+    quiet = frozenset(r["id"] for r in rows
+                      if r.get("status") == "acknowledged" or (r.get("muted_until") or "") > stamp)
+    active = {r["key"]: r for r in rows if r.get("status") != "resolved"}
+    items = []
+    days, token = age(), active.get(TOKEN_INCIDENT)
+    if days is not None and days >= TOKEN_WARN_DAYS:
+        level = "crit" if days >= TOKEN_LIFETIME_DAYS - TOKEN_CRITICAL_DAYS else "warn"
+        key = TOKEN_EXPIRED_KEY if days >= TOKEN_LIFETIME_DAYS else TOKEN_KEY
+        if token is None or (level == "crit" and token.get("level") != "crit"):
+            params = {"host": host, "days": max(0, TOKEN_LIFETIME_DAYS - int(days)), "command": host_command("kd-secret")}
+            text = render(key, params)
+            items.append(incident_item(TOKEN_INCIDENT, "token", "claude", level, text, text, now, f"token:{level}"))
+    elif days is not None and token is not None:  # a new token: its year starts again
+        items.append(resolve_item(token, now))
+    calm = iso(now - UNIT_QUIET)
+    for key, row in sorted(active.items()):
+        if key.startswith(UNIT_INCIDENT) and row.get("last_seen", "") <= calm and not failed(row.get("subject", "")):
+            items.append(resolve_item(row, now))
+    if items:
+        answer = cabinet({"op": "monitor.push", "items": items}, "the platform's incidents are not written")
+        for result in (answer or {}).get("results", []):
+            if result.get("error"):
+                print(f"kd-alert watch: {result.get('key')}: {result['error']}", file=stderr)
+    return quiet
 
 
 def watch(call=None, socket_up=cabinet_socket_up, clock=time.time, stamp_dir=STAMP_DIR, sender=None, base=None,
-          hostname=None, pult_env=PULT_ENV, stderr=None, token_age=claude_token_age):
+          hostname=None, pult_env=PULT_ENV, stderr=None, token_age=claude_token_age, failed=unit_failed):
     stderr = stderr or sys.stderr
     call = call if call is not None else cabinet_caller()
     if call is None:
@@ -335,7 +423,7 @@ def watch(call=None, socket_up=cabinet_socket_up, clock=time.time, stamp_dir=STA
         os.remove(miss)
     except OSError:
         pass
-    token_notice(call, now, stamp_dir, duplicate, host, base, token_age, stderr)
+    quiet = platform_pass(call, now, host, token_age, failed, stderr)
     if not isinstance(cursor, int) or isinstance(cursor, bool):  # the first pass: from the journal's end
         newest = call({"op": "events.since", "before": NEWEST, "limit": 1})["events"]
         call({"op": "state.set", "key": WATCH_KEY, "value": newest[0]["seq"] if newest else 0})
@@ -343,7 +431,7 @@ def watch(call=None, socket_up=cabinet_socket_up, clock=time.time, stamp_dir=STA
     found = []
     for _ in range(WATCH_PAGES):
         page = call({"op": "events.since", "after": cursor, "limit": WATCH_PAGE})
-        found += [item for item in map(relayed, page["events"]) if item]
+        found += [item for item in (relayed(e, quiet) for e in page["events"]) if item]
         cursor = page["last"]
         if len(page["events"]) < WATCH_PAGE:
             break
@@ -360,7 +448,7 @@ def watch(call=None, socket_up=cabinet_socket_up, clock=time.time, stamp_dir=STA
 
 
 def main(argv=None, journal=read_journal, clock=time.time, stamp_dir=STAMP_DIR, sender=None, poster=None,
-         link=None, hostname=None, pult_env=PULT_ENV, stderr=None, env=None):
+         opener=None, link=None, hostname=None, pult_env=PULT_ENV, stderr=None, env=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv == [WATCH]:
         return watch()
@@ -373,9 +461,6 @@ def main(argv=None, journal=read_journal, clock=time.time, stamp_dir=STAMP_DIR, 
     stamp = os.path.join(str(stamp_dir), f"alert-{name}")
     now = clock()
     is_monitor = name == MONITOR
-    # the monitor's fresh stamp silences only what is not its fallback (the reason below decides)
-    if not is_monitor and recent(stamp, now):
-        return 0
     unit = _failed_unit(name, env)
     invocation = env.get("MONITOR_INVOCATION_ID", "")
     invocation = invocation if INVOCATION_RE.fullmatch(invocation) else None
@@ -386,18 +471,19 @@ def main(argv=None, journal=read_journal, clock=time.time, stamp_dir=STAMP_DIR, 
     except Exception:  # noqa: BLE001 — no journal must not silence the alert
         text_journal = ""
     host = hostname or socket.gethostname()
-    notices = []  # (source, level, key, params)
+    notices = []  # (source, level, key, params): the feed's
+    incident = None  # (key, check, subject, catalog key, params): the platform's P-n
     split = monitor_split(text_journal) if is_monitor else None
     fallback = bool(split) and not split[0] and bool(split[1] or split[2])
     if fallback:
         _, red, accepted, info = split
-        for level, key, lines in (("critical", "notice.alert.fallback", red), ("info", "notice.alert.accepted", accepted),
-                                  ("info", "notice.alert.service", info)):
+        if red:
+            incident = (FALLBACK_INCIDENT, "monitor", "fallback", "notice.alert.fallback",
+                        {"host": host, "lines": fit("\n".join(red))})
+        for key, lines in (("notice.alert.accepted", accepted), ("notice.alert.service", info)):
             if lines:
-                notices.append(("monitor", level, key, {"host": host, "lines": fit("\n".join(lines))}))
+                notices.append(("monitor", "info", key, {"host": host, "lines": fit("\n".join(lines))}))
     else:
-        if is_monitor and recent(stamp, now):
-            return 0
         if is_monitor:
             lines = (split[0] + split[1] + split[3])[:MONITOR_MAX_LINES] if split else []
             reason = "\n".join(lines) or NO_REASON
@@ -407,24 +493,28 @@ def main(argv=None, journal=read_journal, clock=time.time, stamp_dir=STAMP_DIR, 
             reason = f"{NO_REASON} (результат: {result or '?'})"
         elif result:
             reason += f" (результат: {result}{', код ' + status if status.isdigit() else ''})"
-        notices.append(("monitor" if is_monitor else "alert", "critical", "notice.alert.unit",
-                        {"host": host, "unit": unit, "reason": fit(reason)}))
+        incident = (UNIT_INCIDENT + unit, "unit", unit, "notice.alert.unit",
+                    {"host": host, "unit": unit, "reason": fit(reason)})
+    if incident is not None:
+        key, check, subject, text_key, params = incident
+        text = render(text_key, params)
+        value = params.get("reason") or params.get("lines") or ""
+        open_ = opener if opener is not None else cabinet_opener()
+        opened = open_ is not None and open_(incident_item(key, check, subject, "crit", value, text, now,
+                                                            invocation or unit))
+        if not opened:  # the cabinet did not take it: Telegram is the only copy, the journal keeps the text
+            print(text, file=stderr)
+            if (fallback or not recent(stamp, now)) and os.path.exists(pult_env):
+                send = sender if sender is not None else pult_sender()
+                where = link() if link is not None else alerts_link()
+                sent = send is not None and send(text[:TELEGRAM_MAX - len(where) - 1] + (f"\n{where}" if where else ""))
+                if sent and not fallback:  # the stamp only from a real failure; the monitor dedups its fallback
+                    os.makedirs(str(stamp_dir), mode=0o700, exist_ok=True)
+                    touch(stamp, now)
     post = poster if poster is not None else cabinet_poster()
-    delivered = False
     for source, level, key, params in notices:
-        sent = False  # a critical duplicate first: a hung cabinet must not hold it back
-        if level == "critical" and os.path.exists(pult_env):
-            send = sender if sender is not None else pult_sender()
-            where = link() if link is not None else alerts_link()
-            text = render(key, params)[:TELEGRAM_MAX - len(where) - 1] + (f"\n{where}" if where else "")
-            sent = send is not None and send(text)
-        posted = post is not None and post(source, level, key, params)
-        if not posted:
+        if not (post is not None and post(source, level, key, params)):
             print(render(key, params), file=stderr)
-        delivered = delivered or posted or sent
-    if delivered and not fallback:  # the stamp only from a real failure: "accepted"/🔴 do not silence it for an hour
-        os.makedirs(str(stamp_dir), mode=0o700, exist_ok=True)
-        touch(stamp, now)
     return 0
 
 

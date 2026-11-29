@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getLocale, t } from "../lib/i18n.svelte";
   import { groupHref, groupRows } from "../lib/incidentGroups";
-  import { checkTitle, levelText, notificationText, resolutionText } from "../lib/monitoring";
+  import { checkTitle, levelText, notificationText, resolutionText, serverName } from "../lib/monitoring";
   import { incidentHref } from "../lib/servers";
   import { session } from "../lib/session.svelte";
   import { age } from "../lib/time";
@@ -39,7 +39,7 @@
     <a class="monitor-row incident-card" class:critical={i.level === "crit"} class:closed={i.status === "resolved"} href={incidentHref(i.id)} aria-labelledby="incident-number-{i.n} incident-title-{i.n}">
     <div class="incident-card-top">
       <span class="incident-card-id"><b id="incident-number-{i.n}">{i.id}</b>
-        {#if showServer}<span class="chip text incident-server">{i.server}</span>{/if}</span>
+        {#if showServer}<span class="chip text incident-server">{serverName(i.server)}</span>{/if}</span>
       <span class="incident-card-seen">{t("mon.first_seen")}: <time datetime={i.opened_at}>{firstSeen(i.opened_at)}</time></span>
     </div>
     <div class="monitor-row-head">
@@ -75,7 +75,7 @@
             <div class="incident-card-top">
               <span class="incident-card-id"><b>{row.members[0].id} · {t("mon.group.count", { n: row.size })}</b>
                 {#if showServer}
-                  {#each memberServers(row.members) as s (s)}<span class="chip text incident-server">{s}</span>{/each}
+                  {#each memberServers(row.members) as s (s)}<span class="chip text incident-server">{serverName(s)}</span>{/each}
                   {#if row.servers > memberServers(row.members).length}<span class="chip">+{row.servers - memberServers(row.members).length}</span>{/if}
                 {/if}</span>
               <span class="incident-card-seen">{t("mon.first_seen")}: <time datetime={row.opened_at}>{firstSeen(row.opened_at)}</time></span>

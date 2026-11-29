@@ -33,10 +33,11 @@ def test_the_seed_fills_the_board_once(tmp_path):
     )
     assert json.loads(codes.read_text(encoding="utf-8")) == printed
     assert set(printed) == {"owner", "anna"}
-    cards = svc.ctx.store.cards()
+    # the platform's own alert is an incident P-n of «platform» with its card for the coordinator
+    (alert,) = svc.ctx.store._conn.execute("SELECT * FROM incidents WHERE server='platform'").fetchall()
+    assert alert["level"] == "crit" and alert["key"] == "platform:unit:digipaddock-mirror.service"
+    cards = [c for c in svc.ctx.store.cards() if "monitor:platform" not in c.labels]
     assert len(cards) == len(devseed.CARDS) == 21
-    (alert,) = svc.ctx.store.platform_notices()  # the incidents page's «Platform alerts» has one to show
-    assert alert["payload"]["level"] == "critical" and alert["payload"]["key"] == "notice.alert.unit"
     assert {c.status for c in cards} == {
         "Inbox",
         "To Do",
@@ -157,7 +158,9 @@ def test_the_seed_grew_over_days_and_its_decisions_are_live(tmp_path):
     svc = devseed.dev_service(str(tmp_path / "state"))
     devseed.apply(svc, out=io.StringIO())
     store, now = svc.ctx.store, users.parse_time(svc.now())
-    created = [users.parse_time(c.created) for c in sorted(store.cards(), key=lambda c: int(c.id.split("-")[1]))]
+    # the platform incident's card comes with the monitor's data, a minute ago
+    created = [users.parse_time(c.created) for c in sorted(store.cards(), key=lambda c: int(c.id.split("-")[1]))
+               if "monitor:platform" not in c.labels]
     assert created == sorted(created)
     assert (now - created[0]).days >= 5 and (now - created[-1]).total_seconds() > 3600
     events = [r[0] for r in store._conn.execute("SELECT ts FROM events ORDER BY seq")]
