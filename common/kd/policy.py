@@ -132,9 +132,11 @@ DEVELOPER_DENY = (
 CAPABILITY_DENY = {
     "git.develop": DEVELOPER_DENY,
 }
-# The agent's own home: Claude login, memory client and SSH keys.
+# The agent's own home: Claude login, the Antigravity CLI's Google login and settings (KD-9502), memory client and
+# SSH keys.
 HOME_READ_DENY = (
     ".claude/.credentials.json",
+    ".gemini/**",
     ".hindsight/**",
     ".ssh/**",
 )
@@ -145,12 +147,13 @@ HOME_EDIT_DENY = (
     ".claude.json",
     ".claude/**",
     ".config/**",
+    ".gemini/**",
     ".hindsight/**",
     ".local/**",
     ".profile",
     ".ssh/**",
 )
-HOME_SANDBOX_DENY_READ = (".claude", ".hindsight", ".ssh")
+HOME_SANDBOX_DENY_READ = (".claude", ".gemini", ".hindsight", ".ssh")
 HOME_SANDBOX_DENY_WRITE = (
     ".bash_profile",
     ".bashrc",
@@ -158,6 +161,7 @@ HOME_SANDBOX_DENY_WRITE = (
     ".claude",
     ".claude.json",
     ".config",
+    ".gemini",
     ".local",
     ".profile",
     ".ssh",

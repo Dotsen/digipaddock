@@ -51,6 +51,7 @@ COMPONENTS = {
     "mirror": ("common/install/mirror_setup.sh", "check", "install"),
     "worker-slots": ("common/install/worker_slots.sh", "--check", "--install"),
     "egress": ("common/install/egress_setup.sh", "check", "install"),
+    "agy": ("common/install/agy_setup.sh", "check", "install"),  # the council's Gemini critics (KD-9502)
 }
 
 

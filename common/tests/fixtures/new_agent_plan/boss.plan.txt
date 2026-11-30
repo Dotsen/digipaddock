@@ -17,9 +17,9 @@ actions, in order: the board grant is deferred (step 40); every ACL and channel 
  12. dir /srv/digipaddock-agents/boss: root:root 0755
  13. dir /srv/digipaddock-agents/boss/.claude: root:root 0755
  14. file /srv/digipaddock-agents/boss/CLAUDE.md: root:root 0644 sha256=68883d36665b7f9245ebfc9e364b872744e3014114f462866fb700bd65ca49a0 bytes=566
- 15. file /srv/digipaddock-agents/boss/.claude/policy.json: root:root 0644 sha256=ca69318e2bf653f309dc786cecbef3386879ed60be97eee28c4f441f0b599fd4 bytes=17764
- 16. file /srv/digipaddock-agents/boss/.claude/settings.json: root:root 0644 sha256=8f8dd15999ba175e65256be192f3bf5ddf27037a937eb60a1036ba31364a1862 bytes=8332
- 17. file /srv/digipaddock-agents/boss/.claude/launch-settings.json: root:root 0644 sha256=25d8943ed5d7242cd4e449d4328e9f1f92e2cb12c63c9a2ce1287e9458c0ddc4 bytes=2829
+ 15. file /srv/digipaddock-agents/boss/.claude/policy.json: root:root 0644 sha256=f37f96c4bfa4c5f69fcc3e57800c4735e501bbbb352a46c6394d0ac1b9f0f55b bytes=17928
+ 16. file /srv/digipaddock-agents/boss/.claude/settings.json: root:root 0644 sha256=664b3b99b97d0b551f8d7f4e237bbb49af533da39ea0d407fb8a759f9c2556e9 bytes=8418
+ 17. file /srv/digipaddock-agents/boss/.claude/launch-settings.json: root:root 0644 sha256=0255ba92aab1e740538750fb52f567255abd57e4de981c7d563feac429683bb7 bytes=2899
  18. dir /srv/digipaddock-agents/boss/playbooks: root:root 0755
  19. file /srv/digipaddock-agents/boss/playbooks/escalation.md: root:root 0644 sha256=0be5ca9d5bf583330e4cb802e5aec2f4c966658a901a6e04691445146e1626f7 bytes=86
  20. dir /srv/digipaddock-agents/boss/memory: digi-boss:digi-boss 0750
@@ -357,6 +357,7 @@ files in full:
           "/home/digi",
           "/home/digi-analyst",
           "/home/digi-boss/.claude",
+          "/home/digi-boss/.gemini",
           "/home/digi-boss/.hindsight",
           "/home/digi-boss/.ssh",
           "/home/digi-cabinet",
@@ -385,6 +386,7 @@ files in full:
           "/home/digi-boss/.claude",
           "/home/digi-boss/.claude.json",
           "/home/digi-boss/.config",
+          "/home/digi-boss/.gemini",
           "/home/digi-boss/.local",
           "/home/digi-boss/.profile",
           "/home/digi-boss/.ssh",
@@ -550,6 +552,7 @@ files in full:
         "Edit(//home/digi-boss/.claude.json)",
         "Edit(//home/digi-boss/.claude/**)",
         "Edit(//home/digi-boss/.config/**)",
+        "Edit(//home/digi-boss/.gemini/**)",
         "Edit(//home/digi-boss/.hindsight/**)",
         "Edit(//home/digi-boss/.local/**)",
         "Edit(//home/digi-boss/.profile)",
@@ -604,6 +607,7 @@ files in full:
         "Read(//home/agent-ro/**)",
         "Read(//home/digi-analyst/**)",
         "Read(//home/digi-boss/.claude/.credentials.json)",
+        "Read(//home/digi-boss/.gemini/**)",
         "Read(//home/digi-boss/.hindsight/**)",
         "Read(//home/digi-boss/.ssh/**)",
         "Read(//home/digi-cabinet/**)",
@@ -780,6 +784,7 @@ files in full:
       "Edit(//home/digi-boss/.claude.json)",
       "Edit(//home/digi-boss/.claude/**)",
       "Edit(//home/digi-boss/.config/**)",
+      "Edit(//home/digi-boss/.gemini/**)",
       "Edit(//home/digi-boss/.hindsight/**)",
       "Edit(//home/digi-boss/.local/**)",
       "Edit(//home/digi-boss/.profile)",
@@ -834,6 +839,7 @@ files in full:
       "Read(//home/agent-ro/**)",
       "Read(//home/digi-analyst/**)",
       "Read(//home/digi-boss/.claude/.credentials.json)",
+      "Read(//home/digi-boss/.gemini/**)",
       "Read(//home/digi-boss/.hindsight/**)",
       "Read(//home/digi-boss/.ssh/**)",
       "Read(//home/digi-cabinet/**)",
@@ -918,6 +924,7 @@ files in full:
         "/home/digi",
         "/home/digi-analyst",
         "/home/digi-boss/.claude",
+        "/home/digi-boss/.gemini",
         "/home/digi-boss/.hindsight",
         "/home/digi-boss/.ssh",
         "/home/digi-cabinet",
@@ -946,6 +953,7 @@ files in full:
         "/home/digi-boss/.claude",
         "/home/digi-boss/.claude.json",
         "/home/digi-boss/.config",
+        "/home/digi-boss/.gemini",
         "/home/digi-boss/.local",
         "/home/digi-boss/.profile",
         "/home/digi-boss/.ssh",

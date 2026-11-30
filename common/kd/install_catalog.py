@@ -2,7 +2,8 @@
 
 common/install/versions.json pins what an install takes from outside the distribution (Claude Code and the sha256
 of its release binary per architecture, Node's major, Hindsight and its torch, PostgreSQL and pgvector, the Hindsight
-client plugin, osv-scanner and the sha256 of its release binary per architecture); a host is checked against it.
+client plugin, osv-scanner and the sha256 of its release binary per architecture, the Antigravity CLI and the sha512
+of its release archive per architecture); a host is checked against it.
 common/install/secrets.json lists the files only the owner can fill (forge tokens, the optional Telegram copy of
 critical alerts): path, owner, mode, the installer that checks it, the roles or components that want it, the file's
 format and where its value comes from. Paths and owners carry naming tokens (@forge@, @host:<key>@) — secrets()
@@ -27,7 +28,7 @@ VERSIONS = INSTALL / "versions.json"
 SECRETS = INSTALL / "secrets.json"
 VERSION_KEYS = ("claude_code", "claude_code_sha256_amd64", "claude_code_sha256_arm64", "node_major", "hindsight_api",
                 "torch", "postgresql", "pgvector_min", "hindsight_plugin", "osv_scanner", "osv_scanner_sha256_amd64",
-                "osv_scanner_sha256_arm64")
+                "osv_scanner_sha256_arm64", "agy", "agy_sha512_amd64", "agy_sha512_arm64")
 UNIT_RE = re.compile(r"[a-z0-9][a-z0-9@._-]*\.service")
 _SECRET_KEYS = {"name", "path", "owner", "group", "mode", "needed_by", "check", "wanted_by", "format", "how"}
 _OPTIONAL_KEYS = {"restart"}

@@ -25,6 +25,8 @@ def test_versions_has_exactly_the_pinned_keys(tmp_path):
     assert v["hindsight_plugin"] == "0.8.0"
     assert v["osv_scanner"] == "2.7.1"
     assert all(len(v[f"osv_scanner_sha256_{arch}"]) == 64 for arch in ("amd64", "arm64"))
+    assert v["agy"] == "1.5.20-6722198040346624"  # KD-9502: <version>-<build> of the vendor's bucket
+    assert all(len(v[f"agy_sha512_{arch}"]) == 128 for arch in ("amd64", "arm64"))
     extra = dict(json.loads((REPO / "common" / "install" / "versions.json").read_text(encoding="utf-8")), docker="27")
     (tmp_path / "v.json").write_text(json.dumps(extra), encoding="utf-8")
     with pytest.raises(install_catalog.CatalogError):

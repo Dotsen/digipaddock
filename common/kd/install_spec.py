@@ -20,7 +20,8 @@ from typing import Dict, NamedTuple, Optional, Tuple
 from kd import memory_bank, naming
 
 TREE = Path(__file__).resolve().parents[2]
-COMPONENTS = ("review", "repo-attach", "transcribe", "e2e-runtime", "devcheck", "mirror", "worker-slots", "egress")
+COMPONENTS = ("review", "repo-attach", "transcribe", "e2e-runtime", "devcheck", "mirror", "worker-slots", "egress",
+              "agy")
 PIPELINE = ("observe", "enforce")
 COORDINATOR = "boss"
 _INSTALL_KEYS = {"schema_version", "naming", "roles", "components", "pipeline", "hindsight", "behind_nat"}

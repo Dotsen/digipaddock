@@ -27,6 +27,11 @@
                       "check": ["common/install/devcheck_setup.sh", "check"]},
           "check": {"run": ["common/install/devcheck_setup.sh", "check"]}
         },
+        "agy": {
+          "install": {"run": ["common/install/agy_setup.sh", "install"],
+                      "check": ["common/install/agy_setup.sh", "check"]},
+          "check": {"run": ["common/install/agy_setup.sh", "check"]}
+        },
         "session-host": {
           "check": {"run": ["common/install/session_host_setup.sh", "check"]},
           "restart": {"run": ["systemctl", "restart", "digipaddock-session-host.service"],
