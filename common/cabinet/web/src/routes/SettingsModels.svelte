@@ -209,7 +209,10 @@
         <div class="head">
           <span class="who">
             <b>{model.title || model.id}</b>
-            {#if model.builtin}
+            {#if model.provider === "agy"}
+              <span class="muted small"><code>{model.id}</code> · {model.upstream} · {t("models.agy_hint")}</span>
+              {#if !model.key}<span class="small warn">{t("models.agy_missing")}</span>{/if}
+            {:else if model.builtin}
               <span class="muted small"><code>{model.id}</code>{#if model.version}{" · "}{t("models.version", { model: model.version })}{/if} · {t("models.builtin_hint")}</span>
               {#if !model.key}<span class="small warn">{t("models.builtin_no_token")}</span>{/if}
             {:else}
@@ -235,9 +238,11 @@
             {t("models.enabled")}
           </label>
           {/if}
+          {#if model.provider !== "agy"}
           <button class="btn small" type="button" disabled={!model.key || !!model.probe?.state || busy === `probe-${model.id}`} onclick={() => probe(model)}>
             {t("models.probe")}
           </button>
+          {/if}
           {#if !model.builtin}
           <button class="btn small" type="button" aria-expanded={open === model.id} onclick={() => edit(model)}>{t("action.edit")}</button>
           <button class="btn small ghost" type="button" disabled={busy === `delete-${model.id}`} onclick={() => remove(model)}>{t("action.remove")}</button>

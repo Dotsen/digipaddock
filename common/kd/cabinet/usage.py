@@ -11,7 +11,8 @@ session: its total is its usage.
 
 A session or a job on a cabinet model reports its usage under the model's slug, and what the process
 reported as cost is not money (Claude Code prices what it believes the model is): with ``prices`` — the model's row
-of ``llm_models`` — each model of the turn's share or the job's total is costed by that table.
+of ``llm_models`` — each model of the turn's share or the job's total is costed by that table. A Gemini critic's job
+(KD-9502) reports under its reference with cost 0 and has no row: it stays at 0.
 """
 
 import math
@@ -24,7 +25,9 @@ from kd.cabinet import users
 FIELDS = ("in", "out", "cache_read", "cache_write", "cost")
 _COLUMNS = (("in", "input"), ("out", "output"), ("cache_read", "cache_read"), ("cache_write", "cache_write"),
             ("cost", "cost"))
-MODEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# a model's name — or a Gemini critic's reference (``gemini:pro``, KD-9502): the Antigravity CLI reports its usage
+# under it, at no cost (the subscription is not priced per token)
+MODEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}|" + llm_models.GEMINI_REF.pattern)
 MODELS_MAX = 8
 VERSION_STATE = "model_version:"  # + a subscription model's reference: the name its alias served last
 COUNT_MAX = 10 ** 15

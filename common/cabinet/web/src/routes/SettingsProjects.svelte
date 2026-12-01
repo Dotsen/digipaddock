@@ -61,7 +61,7 @@
   const others = $derived(projects.list.filter((p) => p.id !== open));
   const closers = $derived(routes.filter((r) => r !== "@owner").map((r) => r.slice(1)));
   // the enabled models, and the one the project is on even if disabled since (the select keeps its value)
-  const modelOptions = $derived(models.list.filter((m) => m.enabled || m.id === editModel));
+  const modelOptions = $derived(models.sessionModels(editModel));
   const routeText = (value: string) => (value === "@owner" ? t("projects.route.owner") : value);
   const repoState = (project: Project) =>
     project.repo_state ? t(`projects.repo_state.${project.repo_state}` as Key) : "";

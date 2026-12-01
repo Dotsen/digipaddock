@@ -5,12 +5,13 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from kd import admin_task
+from kd import admin_task, agy, agy_job, llm_models
 from kd import worker_jobs as wj
 from kd import worker_runner as wr
 from kd import worker_slots as ws
@@ -1545,3 +1546,155 @@ def test_prepare_puts_a_pull_job_on_its_head(world):
         "pr-head",
     )
     assert git("rev-parse", "HEAD", cwd=repo) == head
+
+
+# --- KD-9502: a council's Gemini critic runs on agy -----------------------------------------------------------
+GEMINI = llm_models.gemini_spec("gemini:pro")
+TOKEN = f"{PW.pw_dir}/{agy_job.TOKEN}"
+
+
+def _signed_in(path):  # the agent's agy login as kd-agy login leaves it; the rest as OWN
+    return ws.Entry("file", PW.pw_uid, 0o600, 120) if path == TOKEN else OWN(path)
+
+
+def _critic(world, **extra):
+    limits = {**world["definition"]["limits"], "write": "none"}
+    definition = {**world["definition"], "model_spec": GEMINI, "effort": "high", "writer": False, "limits": limits}
+    return wr.check_definition({**definition, **extra}, "dev/worker1")
+
+
+def _agy_options(world, homes):
+    return dict(look=_signed_in, agy_program=lambda path: None, agy_home=lambda *a: homes.append(a))
+
+
+def _on_gemini(world, **override):
+    homes = []
+    p = _prepare({**world, "job": _critic(world)}, **{**_agy_options(world, homes), **override})
+    return p, homes
+
+
+def _envelope(status="SUCCESS", response=RESULT_EVENT["result"], error="", **extra):
+    return json.dumps({"conversation_id": "c1", "status": status, "response": response, "error": error,
+                       "duration_seconds": 3.1, "num_turns": 3,
+                       "usage": {"input_tokens": 10, "output_tokens": 20, "thinking_tokens": 5,
+                                 "cache_read_tokens": 7, "total_tokens": 42}, **extra})
+
+
+def _agy_popen(lines, rc=0, stderr=b"", seen=None):
+    def popen(argv, **kwargs):
+        if seen is not None:
+            seen.update(kwargs, argv=argv)
+        if stderr:
+            os.write(kwargs["stderr"], stderr)
+        return FakeProc(lines, rc)
+
+    return popen
+
+
+@pytest.mark.parametrize("bad", [{"writer": True}, {"limits": {"write": "repo"}}])
+def test_a_gemini_critic_is_a_job_that_writes_nothing(world, bad):
+    with pytest.raises(wr.RunnerError, match="a Gemini critic writes nothing"):
+        _critic(world, **bad)
+    assert wr.is_agy(_critic(world)) and not wr.is_agy(world["job"])
+
+
+def test_prepare_refuses_a_gemini_critic_without_roots_agy_or_the_agents_login(world):
+    homes = []
+    with pytest.raises(wr.RunnerError, match=r"agy: /opt/digipaddock-agy/agy is missing; agy_setup\.sh install"):
+        _on_gemini(world, agy_program=lambda path: f"{path} is missing", agy_home=lambda *a: homes.append(a))
+    with pytest.raises(wr.RunnerError, match=r"login of dev: agy: .*antigravity-oauth-token: missing — root signs in: "
+                                             r".*login dev"):
+        _on_gemini(world, look=lambda path: None if path == TOKEN else OWN(path), agy_home=lambda *a: homes.append(a))
+    with pytest.raises(wr.RunnerError, match=r"login of dev: agy: .*antigravity-oauth-token: open to others"):
+        _on_gemini(world, look=lambda path: ws.Entry("file", PW.pw_uid, 0o644, 9) if path == TOKEN else OWN(path))
+    # Claude's login is not asked for: the critic runs on the agent's Google login only
+    _on_gemini(world, login=lambda *a: pytest.fail("Claude's login is not a Gemini critic's"))
+    assert homes == []
+
+
+def test_prepare_runs_a_gemini_critic_on_the_effort_of_its_slug_with_the_runners_settings(world):
+    p, homes = _on_gemini(world)
+    assert (p.model, p.model_slug, p.effort) == ("gemini-4-hydrogen-high", "gemini:pro", "high")
+    assert homes == [(PW.pw_dir, PW.pw_uid, PW.pw_gid)]
+    assert p.system.startswith("# Worker session: implementer")
+    for effort, model in (("", "gemini-4-hydrogen-xhigh"), ("max", "gemini-4-hydrogen-xhigh"),
+                          ("low", "gemini-4-hydrogen-low")):  # no effort: the catalog's own, the strongest
+        job = _critic(world, effort=effort)
+        assert _prepare({**world, "job": job}, **_agy_options(world, [])).model == model
+
+
+def test_agy_argv_and_env_carry_no_credential_and_read_the_copies_only_for_a_brief(world):
+    p, _ = _on_gemini(world)
+    a = wr.agy_argv(p, copies_root="/srv/copies")
+    assert a[0] == agy.BIN and a[1] == "-p" and a[3:] == [
+        "--output-format", "json", "--model", "gemini-4-hydrogen-high", "--disable-slash-commands"]
+    assert a[2].startswith(p.system.rstrip()) and a[2].endswith(p.task) and "## Your tools in this run" in a[2]
+    assert "/srv/digipaddock-repos" not in a[2]  # a code critic reads its pull request in repo/
+    brief = replace(p, job={**p.job, "type": "analyst"})
+    a = wr.agy_argv(brief, copies_root="/srv/copies")
+    assert a[-2:] == ["--add-dir", "/srv/copies"] and "/srv/digipaddock-repos" in a[2]
+    e = wr.agy_env(p)
+    assert e["HOME"] == PW.pw_dir and e["PATH"] == "/usr/bin:/bin" and e["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    assert e["GIT_CEILING_DIRECTORIES"] == p.slot.root and e["KD_AGENT"] == "dev"
+    assert not [k for k in e if "TOKEN" in k or "KEY" in k or k.startswith(("ANTHROPIC", "CLAUDE", "GOOGLE", "GEMINI"))]
+    with pytest.raises(wr.RunnerError, match="agy: the critic's prompt is over 120 KiB"):
+        wr.agy_argv(replace(p, task="x" * agy_job.PROMPT_MAX))
+
+
+def test_launch_runs_agy_without_a_terminal_and_keeps_its_envelope_as_the_result_event(world, tmp_path):
+    p, _ = _on_gemini(world)
+    seen = {}
+    out = wr.launch(p, popen=_agy_popen([_envelope()], seen=seen), events_path=str(tmp_path / "ev.jsonl"),
+                    stderr_path=str(tmp_path / "ev.stderr"), timeout=60, now=lambda: NOW)
+    assert (out.exit, out.timed_out, out.reason, out.auth_failed) == (0, False, "", False)
+    assert out.result_event["result"] == RESULT_EVENT["result"] and out.result_event["is_error"] is False
+    assert out.result_event["modelUsage"] == {"gemini:pro": {
+        "inputTokens": 10, "outputTokens": 25, "cacheReadInputTokens": 7, "cacheCreationInputTokens": 0, "costUSD": 0}}
+    kept = (tmp_path / "ev.jsonl").read_text().splitlines()
+    assert [json.loads(line) for line in kept] == [out.result_event]
+    assert seen["argv"] == wr.agy_argv(p) and seen["env"] == wr.agy_env(p) and "pass_fds" not in seen
+    assert (seen["stdin"], seen["start_new_session"], seen["user"], seen["extra_groups"]) == (
+        subprocess.DEVNULL, True, PW.pw_uid, [])
+    assert Path(seen["cwd"]) == Path(p.work)
+
+
+def test_launch_kills_agy_on_timeout(world, tmp_path):
+    p, _ = _on_gemini(world)
+    proc = FakeProc([], hang=True)
+    out = wr.launch(p, popen=lambda *a, **k: proc, events_path=str(tmp_path / "ev.jsonl"),
+                    stderr_path=str(tmp_path / "ev.stderr"), timeout=1, now=lambda: NOW)
+    assert out.timed_out and proc.killed and out.result_event is None and out.reason == ""
+
+
+def _run_gemini(world, popen):
+    homes = []
+    world = {**world, "job": _critic(world)}
+    code, end = wr.run(world["job"], popen=popen, **{**_options(world), **_agy_options(world, homes)})
+    return code, end, _record(world)
+
+
+def test_a_gemini_critics_usage_is_counted_under_its_reference_at_no_cost(world):
+    code, end, rec = _run_gemini(world, _agy_popen([_envelope()]))
+    assert code == 0 and end["state"] == "done", end
+    assert end["usage"] == {"models": {"gemini:pro": {"in": 10, "out": 25, "cache_read": 7, "cache_write": 0,
+                                                      "cost": 0}}, "requests": 3}
+    assert rec["result"]["status"] == "done"
+
+
+@pytest.mark.parametrize("envelope, stderr, reason", [
+    (_envelope("ERROR", "", "authentication failed or timed out"),
+     b"Authentication required. Open this URL to sign in: https://accounts.example.test/x\n",
+     "auth_failed: agy: authentication failed or timed out — root signs in again: "),
+    (_envelope("ERROR", "", "RESOURCE_EXHAUSTED: the quota of the model is used up"), b"",
+     "quota: agy: RESOURCE_EXHAUSTED: the quota of the model is used up"),
+])
+def test_agys_login_or_quota_fails_the_job_with_its_reason(world, envelope, stderr, reason):
+    code, end, rec = _run_gemini(world, _agy_popen([envelope], rc=1, stderr=stderr))
+    assert code == 0 and end["state"] == "failed" and end["reason"].startswith(reason), end
+    assert rec["reason"] == end["reason"] and end["usage"]["models"]["gemini:pro"]["cost"] == 0
+    assert "https://" not in end["reason"]
+
+
+def test_agy_without_an_envelope_fails_the_job_without_a_result(world):
+    code, end, rec = _run_gemini(world, _agy_popen(["not json"], rc=2, stderr=b"panic\n"))
+    assert code == 0 and end["state"] == "failed" and rec["result"] is None, end

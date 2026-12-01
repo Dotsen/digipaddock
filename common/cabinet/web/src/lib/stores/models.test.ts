@@ -37,3 +37,16 @@ it("what served a run: the first model, a cabinet model by its title, and how ma
   expect(models.served(["or-x"])).toBe("GPT-5 via OpenRouter");
   expect(models.served([])).toBe("");
 });
+
+const gemini: LlmModel = {
+  id: "gemini:pro", title: "Gemini 4 Hydrogen", provider: "agy", enabled: 1, key: true, experimental: false, builtin: true, version: "",
+};
+
+it("a Gemini critic is named by its title and never offered as a session's model", () => {
+  models.list = [opus(), gemini, own, { ...own, id: "or-off", enabled: 0 }];
+  expect(models.title(gemini)).toBe("Gemini 4 Hydrogen");
+  expect(models.served(["gemini:pro"])).toBe("Gemini 4 Hydrogen");
+  expect(models.sessionModels().map((m) => m.id)).toEqual(["claude:opus", "or-x"]);
+  expect(models.sessionModels("or-off").map((m) => m.id)).toEqual(["claude:opus", "or-x", "or-off"]);
+  expect(models.sessionModels("gemini:pro").map((m) => m.id)).toEqual(["claude:opus", "or-x"]);
+});

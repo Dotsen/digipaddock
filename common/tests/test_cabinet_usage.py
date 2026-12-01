@@ -189,6 +189,17 @@ def test_record_job_with_prices_costs_by_the_table(env):
     assert row["model"] == "or-x" and row["cost"] == pytest.approx(3.0)
 
 
+def test_a_gemini_critics_job_is_counted_under_its_reference_at_no_cost(env):
+    """KD-9502: agy runs on the subscription of a Google account — no price row, the reported cost is 0."""
+    job = {"id": "g" * 32, "agent": "dev", "card": "KD-7"}
+    used = {"gemini:pro": {"in": 1000, "out": 200, "cache_read": 50, "cache_write": 0, "cost": 0}}
+    assert env.store.llm_model("gemini:pro") is None
+    assert usage.record_job(env.store, job, {"models": used, "requests": 2}, "2026-10-18T10:00:00Z",
+                            prices=env.store.llm_model("gemini:pro")) == 1
+    [row] = _rows(env)
+    assert (row["kind"], row["model"], row["cost"], row["requests"]) == ("job", "gemini:pro", 0, 2)
+
+
 def test_a_turn_report_of_a_session_on_a_cabinet_model_is_priced(env):
     env.store.create_llm_model(OR, actor="user:owner")
     card, command, session = _turn(env)

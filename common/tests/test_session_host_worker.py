@@ -101,6 +101,21 @@ def test_protocol_job_fields_checked():
             protocol.parse(bad)
 
 
+GEMINI = {"id": "gemini:pro", "provider": "agy", "upstream": "gemini-4-hydrogen-xhigh", "base_url": ""}
+
+
+def test_a_gemini_model_runs_a_job_never_a_session():
+    """KD-9502: a council's Gemini critic is a worker job on agy; a card's session never runs on it."""
+    job = protocol.parse(_request(definition={**DEFINITION, "model_spec": GEMINI}))
+    assert job["definition"]["model_spec"] == GEMINI
+    with pytest.raises(protocol.ProtocolError):
+        protocol.parse(_request(definition={**DEFINITION, "model_spec": {**GEMINI, "upstream": "gemini-x-low"}}))
+    deliver = {"op": "deliver", "command": "1" * 32, "session": "a" * 32, "agent": "dev", "thread": 9, "card": "KD-7",
+               "text": "go", "resume": False, "model": GEMINI}
+    with pytest.raises(protocol.ProtocolError, match="critic only"):
+        protocol.parse(json.dumps(deliver).encode())
+
+
 # --- a job of the cabinet carries what its worker reads --------------------------------------------
 def test_a_job_carries_its_inputs_past_the_definitions_limit():
     inputs = {"brief.md": "the brief\n" * 20000, "thread.md": "#1 @owner: go\n"}  # 200 KB: over the old request

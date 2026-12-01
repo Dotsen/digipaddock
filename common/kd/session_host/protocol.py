@@ -209,8 +209,8 @@ def _job(request: dict) -> dict:
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not JOB_TIMEOUT[0] <= timeout <= JOB_TIMEOUT[1]:
         raise _bad("invalid job timeout")
     try:  # a job on a cabinet model carries the model's spec; an effort comes with or without one
-        if "model_spec" in definition:
-            llm_models.check_spec(definition["model_spec"])
+        if "model_spec" in definition:  # a job may be a council's Gemini critic (the Antigravity CLI runs it)
+            llm_models.check_spec(definition["model_spec"], critic=True)
         if "effort" in definition:
             llm_models.check_effort(definition["effort"])
         if "pull" in definition:  # the runner puts the job's copy on a pull request's head

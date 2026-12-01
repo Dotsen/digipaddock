@@ -1069,6 +1069,8 @@
   "models.builtin_hint": "a model on the Claude subscription: runs on the host's subscription token, within its limits",
   "models.version": "now served by {model}",
   "models.builtin_no_token": "no subscription token on the host",
+  "models.agy_hint": "a council critic on the Google subscription through the Antigravity CLI: in a council only, no probe from here",
+  "models.agy_missing": "the Antigravity CLI is not installed on the host",
   "sessions.model": "model {model}",
   "sessions.effort": "effort {effort}",
   "projects.repo_invalid": "owner/repo: Latin letters, digits, “_”, “.”, “-”; each part starts with a letter or a digit",

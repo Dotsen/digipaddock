@@ -38,7 +38,7 @@ def check(
 
     def critic(name):
         if name not in kept:
-            llm_api.check_model(db, name)
+            llm_api.check_model(db, name, critic=True)
 
     try:
         out = council.normalize(value, critic, keep_empty)

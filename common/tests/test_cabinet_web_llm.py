@@ -33,9 +33,11 @@ def test_the_owner_manages_models_and_a_partner_only_sees_them(w, tmp_path):
     assert r.status_code == 200, r.text
     made = r.json()
     assert made["id"] == "or-gpt5" and made["key"] is False and made["experimental"] is True and made["probe"] == {}
-    # the subscription's models come first, builtin; the cabinet's own after them
+    # the subscription's models come first, builtin, then the Gemini critics (KD-9502); the cabinet's own after them
     assert [m["id"] for m in w.client.get("/api/models").json()] == [
-        "claude:opus", "claude:sonnet", "claude:haiku", "claude:fable", "or-gpt5"]
+        "claude:opus", "claude:sonnet", "claude:haiku", "claude:fable", "gemini:pro", "or-gpt5"]
+    r = w.client.post("/api/models/gemini:pro/probe", headers=w.headers())
+    assert r.status_code == 403 and r.json()["reason"] == "model_probe_agy"
     assert w.client.get("/api/models").json()[0]["builtin"] is True
     r = w.client.patch("/api/models/claude:opus", headers=w.headers(), json={"title": "x"})
     assert r.status_code == 403 and r.json()["reason"] == "model_builtin"

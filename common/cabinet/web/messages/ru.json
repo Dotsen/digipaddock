@@ -1069,6 +1069,8 @@
   "models.builtin_hint": "модель на подписке Claude: идёт на токене подписки хоста, в её лимитах",
   "models.version": "сейчас отвечает {model}",
   "models.builtin_no_token": "токена подписки на хосте нет",
+  "models.agy_hint": "критик совета на подписке Google через Antigravity CLI: только в составе совета, без проверки отсюда",
+  "models.agy_missing": "Antigravity CLI на хосте не установлен",
   "sessions.model": "модель {model}",
   "sessions.effort": "усилие {effort}",
   "projects.repo_invalid": "Формат owner/repo: латиница, цифры, «_», «.», «-»; каждая часть начинается с буквы или цифры",

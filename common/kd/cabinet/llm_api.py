@@ -17,6 +17,11 @@ listed first, ``builtin``: always enabled, never edited or deleted, without pric
 names Claude Code reports. They are no rows of the table: ``rows`` and ``row`` add them, and the probe of one is kept
 in the cabinet's ``state`` (``model_probe:<ref>``).
 
+the Gemini models of a Google subscription (``kd.llm_models.gemini_models``: ``gemini:pro``, KD-9502) follow them,
+``builtin`` as well, of the kind ``agy``: a council's critic only — ``check_model`` takes one only for a critic, never
+as a card's or a project's model; no probe of the cabinet (the owner's is ``kd-agy probe``); ``key`` — the Antigravity
+CLI is installed (``kd.agy.BIN``; the Google login is each pool user's own, the cabinet cannot see it).
+
 ``effective(store, card)`` is the pair a session of the card runs on: the card's model, else the project's, else
 ``None`` (the subscription); the card's effort, else the project's, else ``""`` (the agent's own). A disabled model
 is returned as it is — the caller (the dispatcher) decides that a disabled model refuses the command.
@@ -26,7 +31,7 @@ import os
 import re
 from typing import List, Mapping, Optional, Tuple
 
-from kd import claude_token, llm_models, model_credentials
+from kd import agy, claude_token, llm_models, model_credentials
 from kd.cabinet import api, store, usage
 
 SUBSCRIPTION_PROBE = "@claude-subscription"  # cannot collide with a cabinet model slug
@@ -61,6 +66,11 @@ def claude_key(ctx) -> bool:
     return os.path.isfile(getattr(ctx, "claude_env", None) or claude_token.PATH)
 
 
+def agy_present(ctx) -> bool:
+    """Whether the Antigravity CLI a Gemini critic runs is installed (``agy_setup.sh install``)."""
+    return os.path.isfile(getattr(ctx, "agy_bin", None) or agy.BIN)
+
+
 def _builtin(db: store.Store, entry: Mapping) -> dict:
     """A subscription model in a table row's shape: no prices, no context, always enabled."""
     return {"id": entry["id"], "provider": llm_models.SUBSCRIPTION, "base_url": "", "upstream": entry["upstream"],
@@ -70,19 +80,32 @@ def _builtin(db: store.Store, entry: Mapping) -> dict:
             "version": usage.version(db, entry["id"])}  # the model its alias served last
 
 
+def _gemini(entry: Mapping) -> dict:
+    """A Gemini model of the catalog in a table row's shape: no prices, no context, always enabled, never probed here."""
+    return {"id": entry["id"], "provider": llm_models.AGY, "base_url": "", "upstream": entry["upstream"],
+            "title": entry["title"], "price_in": 0.0, "price_out": 0.0, "price_cache_read": 0.0,
+            "price_cache_write": 0.0, "context": 0, "enabled": 1, "probe": {}, "created": "", "updated": "",
+            "builtin": True, "version": ""}
+
+
 def _own(found: Mapping) -> dict:
     """A row of the table as a model: not a builtin; its ``upstream`` is its version, so ``version`` is empty."""
     return {**found, "builtin": False, "version": ""}
 
 
 def rows(db: store.Store) -> List[dict]:
-    """Every model a card, a project or a council may name: the subscription's first, then the cabinet's own."""
+    """Every model a card, a project or a council may name: the subscription's first, then the Gemini critics, then
+    the cabinet's own."""
     return ([_builtin(db, entry) for entry in llm_models.claude_models().values()]
+            + [_gemini(entry) for entry in llm_models.gemini_models().values()]
             + [_own(found) for found in db.llm_models()])
 
 
 def row(db: store.Store, ref) -> Optional[dict]:
-    """The model ``ref`` names — a subscription model of the catalog or a row of the table — or None."""
+    """The model ``ref`` names — a model of either catalog or a row of the table — or None."""
+    if llm_models.is_gemini_ref(ref):
+        entry = llm_models.gemini_models().get(ref)
+        return None if entry is None else _gemini(entry)
     if llm_models.is_ref(ref):
         entry = llm_models.claude_models().get(ref)
         return None if entry is None else _builtin(db, entry)
@@ -117,8 +140,9 @@ def view(ctx, row: Mapping, full: bool = True) -> dict:
     ``builtin``, and ``version`` (the model a subscription model's alias served last, ``""`` for the rest);
     ``READ_FIELDS`` only without ``full``."""
     builtin = bool(row.get("builtin"))
-    out = {**row, "builtin": builtin, "version": row.get("version", ""),
-           "key": claude_key(ctx) if builtin else key_present(ctx, row["provider"]),
+    key = (agy_present(ctx) if row["provider"] == llm_models.AGY else claude_key(ctx) if builtin
+           else key_present(ctx, row["provider"]))
+    out = {**row, "builtin": builtin, "version": row.get("version", ""), "key": key,
            "experimental": not builtin and llm_models.experimental(row["upstream"])}
     return out if full else {k: out[k] for k in READ_FIELDS}
 
@@ -136,12 +160,14 @@ def effective(db: store.Store, card: store.CardRecord) -> Tuple[Optional[dict], 
     return (row(db, model) if model else None), effort
 
 
-def check_model(db: store.Store, value) -> str:
+def check_model(db: store.Store, value, *, critic: bool = False) -> str:
     """``""`` (the agent's own model on the subscription), a subscription model's reference or the slug of an
-    enabled model; ApiError otherwise."""
+    enabled model — with ``critic`` (a council's critic) a Gemini model's reference too; ApiError otherwise."""
     if value == "":
         return ""
-    if not isinstance(value, str) or not (llm_models.SLUG.fullmatch(value) or llm_models.is_ref(value)):
+    if llm_models.is_gemini_ref(value) and not critic:
+        raise api.ApiError("invalid", f"{value} is a council critic only, not a card's or a project's model")
+    if not isinstance(value, str) or not (llm_models.SLUG.fullmatch(value) or llm_models.is_catalog_ref(value)):
         raise api.ApiError("invalid", "model is a cabinet model's id, claude:<alias> or empty")
     found = row(db, value)
     if found is None:
@@ -189,13 +215,14 @@ def _keys(request, allowed):
 def _existing(ctx, model_id, *, own: bool = False) -> dict:
     """The model the request names; with ``own`` only a row of the table — a subscription model is not the owner's
     to change (``model_builtin``)."""
-    if not isinstance(model_id, str) or not (llm_models.SLUG.fullmatch(model_id) or llm_models.is_ref(model_id)):
+    if not isinstance(model_id, str) or not (llm_models.SLUG.fullmatch(model_id)
+                                             or llm_models.is_catalog_ref(model_id)):
         raise api.ApiError("invalid", "invalid model id")
     found = row(ctx.store, model_id)
     if found is None:
         raise api.ApiError("not_found", f"no model {model_id}")
     if own and found["builtin"]:
-        raise api.ApiError("refused", f"{model_id} is a model of the Claude subscription: it is not edited or deleted",
+        raise api.ApiError("refused", f"{model_id} is a model of a subscription catalog: it is not edited or deleted",
                            reason="model_builtin")
     return found
 
@@ -272,6 +299,8 @@ def _probe_request(ctx, principal, request):
     _manager(ctx, principal)
     _keys(request, frozenset({"op", "id"}))
     found = _existing(ctx, request.get("id"))
+    if found["provider"] == llm_models.AGY:  # the host's probe starts Claude Code; agy's is root's kd-agy probe
+        raise api.ApiError("refused", f"{found['id']} is probed by root: kd-agy probe <agent>", reason="model_probe_agy")
     probe = {"state": "requested", "at": ctx.now()}
     return {"model": view(ctx, set_probe(ctx.store, found["id"], probe, actor=api.card_actor(principal)))}
 

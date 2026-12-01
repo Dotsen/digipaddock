@@ -12,6 +12,11 @@ a model of the Claude subscription is named the same way, by a reference ``claud
 ``subscription`` — no base URL, no key of its own: the runtimes start it on the host's Claude token with ``--model
 <alias>`` only, and its usage is counted under the names Claude Code reports, as a session without a model.
 
+a Gemini model of a Google subscription (KD-9502) is named ``gemini:<name>`` of the catalog
+``common/coordination/gemini-models.json``; its spec's kind is ``agy`` — the Antigravity CLI, not Claude Code, runs
+it, as the worker pool's user on that user's own Google login (``kd.agy``). It is a council's critic only: no
+session runs on it (``check_spec(..., critic=True)`` alone accepts it). Its usage is counted under its reference.
+
 Nothing here imports the cabinet: the host, the runner and ``kd-secret`` read this module too.
 """
 
@@ -25,8 +30,14 @@ from kd.manifest import EFFORTS, _MODEL
 
 PROVIDERS_PATH = Path(__file__).resolve().parents[2] / "common" / "coordination" / "llm-providers.json"
 CLAUDE_MODELS_PATH = PROVIDERS_PATH.with_name("claude-models.json")
+GEMINI_MODELS_PATH = PROVIDERS_PATH.with_name("gemini-models.json")
 SUBSCRIPTION = "subscription"  # the kind of a subscription model's spec: not a provider of the catalog
+AGY = "agy"  # the kind of a Gemini model's spec: the Antigravity CLI runs it, never Claude Code
 CLAUDE_REF = re.compile(r"claude:[a-z][a-z0-9.-]{0,47}")
+GEMINI_REF = re.compile(r"gemini:[a-z][a-z0-9.-]{0,47}")
+AGY_MODEL = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")  # a slug of agy models: gemini-4-hydrogen-xhigh
+# agy names a model's effort in its slug (gemini-4-hydrogen-low … -xhigh): a card's effort replaces that suffix
+AGY_EFFORTS = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
 TITLE_MAX = 120
 ENV_DIR = "/etc/digipaddock/llm"
 SECRET_KEY = "ANTHROPIC_AUTH_TOKEN"
@@ -108,6 +119,68 @@ def claude_models(path=None) -> dict:
     return out
 
 
+def gemini_models(path=None) -> dict:
+    """The Gemini models a council may name: reference → ``{id, upstream, title}``, in the catalog's order;
+    ValueError on a bad file. ``upstream`` is what ``agy --model`` takes (a slug of ``agy models``)."""
+    path = str(path or GEMINI_MODELS_PATH)
+    if path in _cache:
+        return _cache[path]
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path}: unreadable ({exc.__class__.__name__})") from None
+    models = data.get("models") if isinstance(data, Mapping) else None
+    if not isinstance(models, list):
+        raise ValueError(f"{path}: models must be a list")
+    out = {}
+    for entry in models:
+        if not isinstance(entry, Mapping) or set(entry) != {"id", "upstream", "title"}:
+            raise ValueError(f"{path}: a model has exactly id, upstream and title")
+        ref, upstream, title = entry["id"], entry["upstream"], entry["title"]
+        if not is_gemini_ref(ref) or ref in out:
+            raise ValueError(f"{path}: a model's id is gemini:<name>, once")
+        if not isinstance(upstream, str) or not AGY_MODEL.fullmatch(upstream):
+            raise ValueError(f"{path}: {ref}: upstream is a model slug of agy models")
+        if not isinstance(title, str) or not title.strip() or len(title) > TITLE_MAX:
+            raise ValueError(f"{path}: {ref}: title is 1 to {TITLE_MAX} characters")
+        out[ref] = {"id": ref, "upstream": upstream, "title": title.strip()}
+    _cache[path] = out
+    return out
+
+
+def is_gemini_ref(value) -> bool:
+    """Whether ``value`` has the shape of a Gemini model's reference (the catalog may not hold it)."""
+    return isinstance(value, str) and GEMINI_REF.fullmatch(value) is not None
+
+
+def is_catalog_ref(value) -> bool:
+    """A reference of either catalog (``claude:<alias>``, ``gemini:<name>``) — never a cabinet slug (no colon)."""
+    return is_ref(value) or is_gemini_ref(value)
+
+
+def gemini_spec(ref, path=None) -> dict:
+    """The spec of a Gemini model of the catalog: ``{id, provider: agy, upstream, base_url: ""}``."""
+    found = gemini_models(path).get(ref) if is_gemini_ref(ref) else None
+    if found is None:
+        raise ValueError(f"unknown Gemini model {str(ref)[:64]!r}")
+    return {"id": found["id"], "provider": AGY, "upstream": found["upstream"], "base_url": ""}
+
+
+def is_agy(spec) -> bool:
+    """A spec the Antigravity CLI runs (a council's Gemini critic)."""
+    return isinstance(spec, Mapping) and spec.get("provider") == AGY
+
+
+def agy_model(upstream: str, effort: str = "") -> str:
+    """The slug ``agy --model`` gets: the catalog's, its effort suffix replaced by the card's effort when it has one
+    (``max`` is agy's ``xhigh``, its highest); a slug without such a suffix stays as it is."""
+    level = AGY_EFFORTS.get(effort)
+    base, sep, suffix = upstream.rpartition("-")
+    if not level or not sep or suffix not in AGY_EFFORTS.values():
+        return upstream
+    return f"{base}-{level}"
+
+
 def served(upstream, names) -> str:
     """Which of ``names`` — the models a run reported, in the caller's order — is the one ``upstream`` names
     : an alias is one of the name's ``-`` parts (``opus`` in ``claude-opus-5-5``), a full id its beginning
@@ -169,11 +242,18 @@ def check_effort(value) -> str:
     return value
 
 
-def check_spec(spec, path=None, claude_path=None) -> dict:
+def check_spec(spec, path=None, claude_path=None, *, critic=False, gemini_path=None) -> dict:
     """Exactly ``{id, provider, upstream, base_url}``: the kind from the catalog, ``base_url`` only for ``custom``;
-    a subscription model's spec is exactly what its catalog gives (``subscription_spec``)."""
+    a subscription model's spec is exactly what its catalog gives (``subscription_spec``), and so is a Gemini
+    model's (``gemini_spec``) — only with ``critic``: a worker job, never a session, runs on it."""
     if not isinstance(spec, Mapping) or set(spec) != set(SPEC_FIELDS):
         raise ValueError("a model spec has exactly the fields " + ", ".join(SPEC_FIELDS))
+    if spec["provider"] == AGY:
+        if not critic:
+            raise ValueError("a Gemini model of the Antigravity CLI is a council's critic only, not a session's model")
+        if dict(spec) != gemini_spec(spec["id"], gemini_path):
+            raise ValueError("a Gemini model's spec is the catalog's: its slug as upstream, no base URL")
+        return dict(spec)
     if spec["provider"] == SUBSCRIPTION:
         if dict(spec) != subscription_spec(spec["id"], claude_path):
             raise ValueError("a subscription model's spec is the catalog's: its alias as upstream, no base URL")

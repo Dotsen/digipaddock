@@ -192,7 +192,8 @@ gather by themselves: the brief's at the analyst's hand-in, the code's when the 
 (below).
 
 - **What is set.** Per kind — the brief, the code — the critics: any enabled model, of the subscription or of a
-  provider; a model named twice reads twice, independently; at most 10. With them the rounds the council may take
+  provider, or the Gemini model of a Google subscription (`gemini:pro`, a critic only — see
+  [Gemini as a council critic](gemini-critic.md)); a model named twice reads twice, independently; at most 10. With them the rounds the council may take
   (1 to 5, 3 by default) and, for the code, the least diff in changed lines that gathers it (100 by default; 0 —
   every pull request). The limits are `common/coordination/council.json`.
 - **Where.** A project holds the default of its cards (Settings → Projects); a card its own — the “Model council”

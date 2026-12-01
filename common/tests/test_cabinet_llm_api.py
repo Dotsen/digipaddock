@@ -243,13 +243,14 @@ def test_a_probe_report_of_the_host_ends_the_running_probe(env):
 
 # --- the models of the Claude subscription, listed with the cabinet's own ------------------------------
 CLAUDE = ["claude:opus", "claude:sonnet", "claude:haiku", "claude:fable"]
+GEMINI = ["gemini:pro"]  # KD-9502: the Antigravity CLI's, after the subscription's
 
 
 def test_subscription_models_are_listed_first_and_builtin(env, tmp_path):
     call(env, "owner", MODEL)
     env.ctx.claude_env = str(tmp_path / "claude.env")
     models = call(env, "owner", {"op": "llm.list"})["models"]
-    assert [m["id"] for m in models] == CLAUDE + ["or-gpt5"]
+    assert [m["id"] for m in models] == CLAUDE + GEMINI + ["or-gpt5"]
     opus = models[0]
     assert (opus["builtin"], opus["enabled"], opus["provider"], opus["upstream"]) == (True, 1, "subscription", "opus")
     assert opus["title"] == "Claude Opus" and opus["key"] is False and opus["experimental"] is False
@@ -282,6 +283,37 @@ def test_a_card_and_a_project_take_a_subscription_model(env):
         error = refused(env, "owner", {"op": "user.card.edit", "card": card.id, "revision": card.revision,
                                        "changes": {"model": bad}})
         assert error.kind == "invalid"
+
+
+def test_a_gemini_model_is_a_builtin_critic_only(env, tmp_path):
+    """KD-9502: gemini:pro is listed after claude:*, builtin; a council takes it as a critic, a card or a project never
+    as its model; the cabinet does not probe it (root's kd-agy probe does); its key is agy installed."""
+    env.ctx.agy_bin = str(tmp_path / "agy")
+    gemini = listed(env, "owner")["gemini:pro"]
+    assert (gemini["builtin"], gemini["enabled"], gemini["provider"], gemini["upstream"]) == (
+        True, 1, "agy", "gemini-4-hydrogen-xhigh")
+    assert gemini["key"] is False and gemini["experimental"] is False and gemini["title"] == "Gemini 4 Hydrogen"
+    (tmp_path / "agy").write_text("", encoding="utf-8")
+    assert listed(env, "owner")["gemini:pro"]["key"] is True
+    card = env.card()
+    error = refused(env, "owner", {"op": "user.card.edit", "card": card.id, "revision": card.revision,
+                                   "changes": {"model": "gemini:pro"}})
+    assert error.kind == "invalid" and "critic only" in str(error)
+    assert refused(env, "owner", {"op": "project.update", "id": "web", "model": "gemini:pro"}).kind == "invalid"
+    council = {"brief": {"critics": ["gemini:pro"], "rounds": 1}}
+    done = call(env, "owner", {"op": "project.update", "id": "web", "council": council})["project"]
+    assert done["council"]["brief"]["critics"] == ["gemini:pro"]
+    card = env.store.card(card.id)
+    call(env, "owner", {"op": "user.card.edit", "card": card.id, "revision": card.revision,
+                        "changes": {"council": {"brief": {"critics": ["claude:opus", "gemini:pro"], "rounds": 2}}}})
+    assert env.store.card(card.id).council["brief"]["critics"] == ["claude:opus", "gemini:pro"]
+    assert refused(env, "owner", {"op": "user.card.edit", "card": card.id, "revision": env.store.card(card.id).revision,
+                                  "changes": {"council": {"brief": {"critics": ["gemini:nope"]}}}}).kind == "invalid"
+    error = refused(env, "owner", {"op": "llm.probe.request", "id": "gemini:pro"})
+    assert error.kind == "refused" and error.reason == "model_probe_agy"
+    for op in ({"op": "llm.update", "id": "gemini:pro", "enabled": 0}, {"op": "llm.delete", "id": "gemini:pro"}):
+        assert refused(env, "owner", op).reason == "model_builtin"
+    assert llm_api.spec_of(llm_api.row(env.store, "gemini:pro")) == llm_models.gemini_spec("gemini:pro")
 
 
 def test_an_alias_gone_from_the_catalog_runs_as_the_agent(env):

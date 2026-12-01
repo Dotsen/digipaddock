@@ -30,6 +30,8 @@ from typing import Any, Callable, Mapping, Optional
 
 from kd import (
     agents,
+    agy,
+    agy_job,
     claude_code,
     claude_token,
     context_limit,
@@ -96,6 +98,12 @@ class Prepared:
     model_spec: Optional[dict] = None  # its {id, provider, upstream, base_url}
     effort: str = ""
     context_limit: int = 0  # the role's session context limit in tokens (0 — none: Claude Code's own window)
+    system: str = ""  # the system text itself: a Gemini critic's prompt carries it (agy has no system prompt flag)
+
+
+def is_agy(job: Mapping[str, Any]) -> bool:
+    """A council's Gemini critic: the Antigravity CLI runs the job, not Claude Code (KD-9502, ``kd.agy_job``)."""
+    return llm_models.is_agy(job.get("model_spec"))
 
 
 def usage_slug(job: Mapping[str, Any]) -> str:
@@ -127,7 +135,7 @@ def check_definition(obj: Any, slot_ref: str) -> dict:
         raise RunnerError(f"a job definition is over {DEFINITION_MAX} bytes")
     try:
         if "model_spec" in obj:
-            llm_models.check_spec(obj["model_spec"])
+            llm_models.check_spec(obj["model_spec"], critic=True)
         if "effort" in obj:
             llm_models.check_effort(obj["effort"])
         if "inputs" in obj:
@@ -140,6 +148,9 @@ def check_definition(obj: Any, slot_ref: str) -> dict:
         raise RunnerError(f"job definition: {exc}") from exc
     if "pull" in obj and not worker_jobs.reads_pull(obj):
         raise RunnerError("only a developer job that writes nothing is on a pull request")
+    limits = obj["limits"]
+    if is_agy(obj) and (obj["writer"] or not isinstance(limits, Mapping) or limits.get("write") != "none"):
+        raise RunnerError("a Gemini critic writes nothing: only a job that writes nothing runs on agy")
     timeout = obj["timeout"]
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not TIMEOUT[0] <= timeout <= TIMEOUT[1]:
         raise RunnerError(f"timeout must be {TIMEOUT[0]}..{TIMEOUT[1]} seconds")
@@ -563,14 +574,21 @@ def prepare(
     login: Callable[[str, int, str], list[str]] = worker_slots.credential_problems,
     look: worker_slots.Look = worker_slots.probe,
     program: Callable[[str], Optional[str]] = claude_code.problem,
+    agy_program: Callable[[str], Optional[str]] = secret_fd.root_program,
+    agy_home: Optional[Callable[[str, int, int], None]] = None,
 ) -> Prepared:
     """Everything one job (``check_definition``) needs in its slot, or RunnerError with the reason it cannot run.
 
     ``login(home, uid, agent)`` lists the problems of the agent's Claude Code login (by
     metadata only); the check is the runner's because the base-user executor cannot see the
     agent's home. ``look`` is the lstat of the slot's work/ (tests). ``program(path)`` says why the job must not
-    exec Claude Code at ``path`` (``kd.claude_code.problem``: not root's), or None."""
-    why = program(CLAUDE)
+    exec Claude Code at ``path`` (``kd.claude_code.problem``: not root's), or None. A Gemini critic (``is_agy``)
+    needs agy instead: ``agy_program`` of ``kd.agy.BIN``, the user's agy login (``kd.agy_job.login_problems``
+    with ``look``) and its home's agy files rewritten (``agy_home(home, uid, gid)``, ``kd.agy_job.prepare_home``)."""
+    gemini = is_agy(job)
+    why = agy_program(agy.BIN) if gemini else program(CLAUDE)
+    if why and gemini:  # never another agy either: it would run as the user with the user's Google login
+        raise RunnerError(f"agy: {why}; {agy.HINT}")
     if why:  # never another claude: the job fails with what root has to do
         raise RunnerError(f"claude: {why}")
     try:
@@ -582,7 +600,10 @@ def prepare(
         account = getpw(user)
     except KeyError as exc:
         raise RunnerError(f"user {user} of {job['agent']} does not exist") from exc
-    problems = login(account.pw_dir, account.pw_uid, job["agent"])
+    if gemini:
+        problems = agy_job.login_problems(account.pw_dir, account.pw_uid, job["agent"], look=look)
+    else:
+        problems = login(account.pw_dir, account.pw_uid, job["agent"])
     if problems:
         raise RunnerError(f"login of {job['agent']}: {'; '.join(problems)}")
     try:
@@ -643,6 +664,10 @@ def prepare(
     restore_placeholders(work)
     settings_path, system_path = write_slot_files(slot, worker, prompt, root=slots_root)
     spec = job.get("model_spec")  # the card's cabinet model beats the pool's
+    model = spec["upstream"] if spec else config.model
+    if gemini:  # agy's settings are the runner's, never what the home holds; the effort is the slug's suffix
+        (agy_home or _agy_home)(account.pw_dir, account.pw_uid, account.pw_gid)
+        model = llm_models.agy_model(spec["upstream"], job.get("effort", ""))
     return Prepared(
         job=job,
         slot=slot,
@@ -655,13 +680,37 @@ def prepare(
         task=prompt.task,
         base=base,
         branch=branch,
-        model=spec["upstream"] if spec else config.model,
+        model=model,
         work=work,
         model_slug=usage_slug(job),
         model_spec=dict(spec) if spec else None,
         effort=job.get("effort", ""),
         context_limit=job.get("context_limit", 0),
+        system=prompt.system if gemini else "",
     )
+
+
+def _agy_home(home: str, uid: int, gid: int) -> None:
+    """``kd.agy_job.prepare_home`` with the runner's writers: folders and files of the user's, no link followed."""
+
+    def ensure(path: str, owner: int, group: int) -> None:
+        if not _DIR_FD:  # Windows: tests only
+            os.makedirs(path, exist_ok=True)
+            return
+        try:
+            worker_slots._ensure_dir(path, owner, group, 0o700)
+        except (worker_slots.SlotError, OSError) as exc:
+            raise RunnerError(f"agy: {exc}") from exc
+
+    def unlink(path: str) -> None:
+        try:
+            os.unlink(path)  # a link itself, never its target
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise RunnerError(f"agy: {path}: cannot remove ({exc.__class__.__name__})") from exc
+
+    agy_job.prepare_home(home, uid, gid, ensure=ensure, write=root_file, unlink=unlink)
 
 
 # --- part 2: launch, facts, record, settle ----------------------------------------------------
@@ -676,6 +725,7 @@ class Outcome:
     started: float
     ended: float
     auth_failed: bool = False  # Claude refused the credentials (an assistant event's error)
+    reason: str = ""  # agy's failure the job ends with (``kd.agy_job.failure``): auth_failed: …, quota: …
 
 
 def argv(p: Prepared) -> list[str]:
@@ -772,7 +822,10 @@ def launch(
     """claude as the agent's user in the slot's work/: the JSON events go to ``events_path``
     (root only), stderr to ``stderr_path``; the result event is kept with its text capped;
     ``timeout`` seconds end the session with SIGKILL. An assistant event with the error
-    authentication_failed (as kd.session_host.claude.Normalizer reads it) marks the outcome."""
+    authentication_failed (as kd.session_host.claude.Normalizer reads it) marks the outcome.
+    A Gemini critic's job runs agy instead (``launch_agy``)."""
+    if p.model_spec and llm_models.is_agy(p.model_spec):
+        return launch_agy(p, popen=popen, events_path=events_path, stderr_path=stderr_path, timeout=timeout, now=now)
     started = now()
     result_event: Optional[dict] = None
     total = 0
@@ -838,6 +891,100 @@ def launch(
         timer.cancel()
         events.close()
     return Outcome(rc, timed_out, result_event, total, started, now(), auth_failed)
+
+
+AGY_STDOUT_MAX = 2 * OUTPUT_CAP  # agy's one JSON envelope: the response and a little more
+
+
+def agy_env(p: Prepared) -> dict[str, str]:
+    """agy's whole environment: no credential (its Google login is the user's own file), its self-update off, git
+    held to the slot as for claude."""
+    return {
+        "PATH": "/usr/bin:/bin",
+        "HOME": p.home,
+        "USER": p.user,
+        "LOGNAME": p.user,
+        "LANG": "C.UTF-8",
+        "KD_AGENT": p.slot.agent,
+        "KD_WORKER_JOB": p.job["id"],
+        "KD_WORKER_SLOT": p.slot.root,
+        "GIT_CEILING_DIRECTORIES": p.slot.root,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+    }
+
+
+def agy_argv(p: Prepared, copies_root: str = COPIES) -> list[str]:
+    """agy in print mode on the slot's model, the system text in its prompt; a brief's critic (not a developer's job)
+    also reads the host's repository copies."""
+    reads_repos = p.job["type"] != "developer"
+    try:
+        text = agy_job.prompt(p.system, p.task, reads_repos=reads_repos)
+    except ValueError as exc:
+        raise RunnerError(f"agy: {exc}") from exc
+    return agy_job.argv(text, p.model or "", add_dirs=(copies_root,) if reads_repos else ())
+
+
+def launch_agy(
+    p: Prepared,
+    *,
+    popen: Callable[..., Any],
+    events_path: str,
+    stderr_path: str,
+    timeout: float,
+    now: Callable[[], float] = time.time,
+) -> Outcome:
+    """agy as the agent's user in the slot's work/, stdin /dev/null, a session of its own (no terminal): its one JSON
+    envelope (stdout, capped) becomes the result event (``kd.agy_job.result_event``) and the events file's one line,
+    stderr goes to ``stderr_path``; ``timeout`` seconds end it with SIGKILL. A login or quota failure is the
+    outcome's ``reason``."""
+    started = now()
+    command = agy_argv(p)
+    errors = _private(stderr_path)
+    try:
+        proc = popen(command, cwd=p.work, env=agy_env(p), user=p.uid, group=p.gid, extra_groups=[],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
+    finally:
+        os.close(errors)
+    timed_out = False
+
+    def on_timeout() -> None:
+        nonlocal timed_out
+        timed_out = True
+        _kill(proc)
+
+    deadline = time.monotonic() + timeout
+    timer = threading.Timer(timeout, on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        out = proc.stdout.read(AGY_STDOUT_MAX + 1)
+        while proc.stdout.read(65536):  # the rest is drained, never kept
+            pass
+        try:
+            rc = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill(proc)
+            rc = proc.wait()
+    finally:
+        timer.cancel()
+    found = agy_job.envelope(out) if len(out) <= AGY_STDOUT_MAX else None
+    event = agy_job.result_event(found, p.model_spec["id"]) if found is not None else None
+    if event is not None and len(event["result"]) > OUTPUT_CAP:
+        event = {**event, "result": event["result"][:OUTPUT_CAP]}
+    with os.fdopen(_private(events_path), "wb") as events:
+        if event is not None:
+            events.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+    try:
+        with open(stderr_path, encoding="utf-8", errors="replace") as f:
+            stderr = f.read()[-4096:]
+    except OSError:
+        stderr = ""
+    reason = "" if timed_out else agy_job.failure(found, stderr, rc, p.slot.agent)
+    # auth_failed stays Claude's: agy's refused login is the reason itself (auth_failed: agy: …)
+    return Outcome(rc, timed_out, event, len(out), started, now(), False, reason)
 
 
 # After the job the copy is the job's writing, .git included: its config, info/attributes, commondir. git run
@@ -962,6 +1109,8 @@ def run(
     login: Callable[[str, int, str], list[str]] = worker_slots.credential_problems,
     look: worker_slots.Look = worker_slots.probe,
     program: Callable[[str], Optional[str]] = claude_code.problem,
+    agy_program: Callable[[str], Optional[str]] = secret_fd.root_program,
+    agy_home: Optional[Callable[[str, int, int], None]] = None,
     popen: Callable[..., Any] = subprocess.Popen,
     now: Callable[[], float] = time.time,
 ) -> tuple[int, dict]:
@@ -996,6 +1145,8 @@ def run(
             login=login,
             look=look,
             program=program,
+            agy_program=agy_program,
+            agy_home=agy_home,
         )
         os.makedirs(events_root, 0o700, exist_ok=True)
         done = launch(
@@ -1013,6 +1164,8 @@ def run(
             "output_bytes": done.output_bytes,
             "auth_failed": done.auth_failed,
         }
+        if done.reason:  # agy's login or quota: the job fails with what happened
+            outcome["reason"] = done.reason
         head, stat = repo_facts(prepared, run=run)
         patch = hand_over_patch(
             prepared,

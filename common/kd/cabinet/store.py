@@ -1192,11 +1192,18 @@ class Store:
             raise Invalid("a card is no duplicate of itself")
         return {"outcome": outcome, "canonical": canonical}
 
-    def _model_ref(self, value) -> str:
+    def _model_ref(self, value, *, critic: bool = False) -> str:
         """A cabinet model's slug, a subscription model's reference (``claude:<alias>`` of the catalog), or
-        '' for the agent's own model; Invalid for one neither the table nor the catalog holds."""
+        '' for the agent's own model; Invalid for one neither the table nor the catalog holds. With ``critic`` (a
+        council's critic) a Gemini model of its catalog too — it is never a card's or a project's model."""
         if value == "":
             return ""
+        if llm_models.is_gemini_ref(value):
+            if not critic:
+                raise Invalid(f"{value[:64]} is a council critic only, not a card's or a project's model")
+            if value not in llm_models.gemini_models():
+                raise Invalid(f"unknown model {value[:64]!r}")
+            return value
         if llm_models.is_ref(value):
             if value not in llm_models.claude_models():
                 raise Invalid(f"unknown model {value[:64]!r}")
@@ -1213,7 +1220,7 @@ class Store:
 
         def critic(name):
             if name not in kept:
-                self._model_ref(name)
+                self._model_ref(name, critic=True)
 
         try:
             return _council.dump(_council.normalize(value, critic, keep_empty))

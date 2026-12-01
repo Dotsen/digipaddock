@@ -203,6 +203,27 @@ it("a subscription's model on a host without the subscription's token says so an
   expect((screen.getByRole("button", { name: "Проверить" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+const gemini: LlmModel = { ...opus, id: "gemini:pro", title: "Gemini 4 Hydrogen", provider: "agy", upstream: "gemini-4-hydrogen-xhigh" };
+
+it("a Gemini critic is a council's model only: no probe, no edit (KD-9502)", async () => {
+  login();
+  serve([opus, gemini, orx]);
+  render(SettingsModels);
+  expect(await screen.findByText("Gemini 4 Hydrogen")).toBeTruthy();
+  const row = within(screen.getAllByRole("listitem")[1]);
+  expect(row.getByText(/критик совета на подписке Google/)).toBeTruthy();
+  expect(row.queryByRole("button", { name: "Проверить" })).toBeNull();
+  expect(row.queryByRole("button", { name: "Править" })).toBeNull();
+  expect(row.queryByText(/на подписке Claude/)).toBeNull();
+});
+
+it("a Gemini critic on a host without the Antigravity CLI says so (KD-9502)", async () => {
+  login();
+  serve([{ ...gemini, key: false }]);
+  render(SettingsModels);
+  expect(await screen.findByText("Antigravity CLI на хосте не установлен")).toBeTruthy();
+});
+
 it("a model added while the list is shown goes after the subscription's, by its id (KD-9266)", () => {
   models.list = [opus, orx];
   models.put({ ...orx, id: "a-first", title: "A" });

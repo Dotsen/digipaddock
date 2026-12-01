@@ -30,7 +30,7 @@
   const cardEffort = $derived(card.effort ?? "");
   const modelOptions = $derived([
     { value: "", text: projectModel ? t("card.model.project", { name: models.name(projectModel) }) : t("card.model.subscription") },
-    ...models.list.filter((m) => m.enabled || m.id === cardModel).map((m) => ({ value: m.id, text: models.title(m) })),
+    ...models.sessionModels(cardModel).map((m) => ({ value: m.id, text: models.title(m) })),
   ]);
   const effortOptions = $derived([
     { value: "", text: projectEffort ? t("card.effort.project", { level: projectEffort }) : t("card.effort.agent") },

@@ -18,7 +18,7 @@ class Models {
    * shown as it is. */
   title(model: LlmModel): string {
     const title = model.title || model.id;
-    if (!model.builtin) return title;
+    if (!model.builtin || model.provider === "agy") return title;
     const version = model.version ? claudeVersion(model.version) || `(${model.version})` : "";
     return t("models.builtin", { title: version ? `${title} ${version}` : title });
   }
@@ -27,7 +27,7 @@ class Models {
    * cabinet model's id reads as its title — and how many more. */
   served(names: string[]): string {
     if (!names.length) return "";
-    const own = this.list.find((m) => !m.builtin && m.id === names[0]);
+    const own = this.list.find((m) => (!m.builtin || m.provider === "agy") && m.id === names[0]);
     return (own ? this.title(own) : names[0]) + (names.length > 1 ? ` +${names.length - 1}` : "");
   }
 
@@ -35,6 +35,12 @@ class Models {
   name(id: string): string {
     const found = this.list.find((m) => m.id === id);
     return found ? this.title(found) : id;
+  }
+
+  /** The models a card or a project may run its sessions on: the enabled ones and `current` (a select keeps its
+   * value even if disabled since) — never a Gemini critic, which serves in a council only. */
+  sessionModels(current = ""): LlmModel[] {
+    return this.list.filter((m) => m.provider !== "agy" && (m.enabled || m.id === current));
   }
 
   private show(read: number, list: LlmModel[]) {

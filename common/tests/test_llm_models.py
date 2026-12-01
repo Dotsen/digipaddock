@@ -202,6 +202,55 @@ def test_bad_claude_catalog_is_refused(tmp_path, models):
         llm_models.claude_models(path)
 
 
+# --- KD-9502: the Gemini models of the Antigravity CLI, a council's critics only ---------------------------
+PRO = {"id": "gemini:pro", "provider": "agy", "upstream": "gemini-4-hydrogen-xhigh", "base_url": ""}
+
+
+def test_gemini_catalog_has_the_pro_model():
+    assert list(llm_models.gemini_models()) == ["gemini:pro"]
+    assert llm_models.gemini_spec("gemini:pro") == PRO and llm_models.is_agy(PRO) and not llm_models.is_agy(OPUS)
+    assert llm_models.is_gemini_ref("gemini:pro") and not llm_models.is_ref("gemini:pro")
+    assert llm_models.is_catalog_ref("gemini:pro") and llm_models.is_catalog_ref("claude:opus")
+    assert not llm_models.is_catalog_ref("or-x") and not llm_models.is_gemini_ref("gemini:Pro")  # by shape only
+    with pytest.raises(ValueError):
+        llm_models.gemini_spec("gemini:nope")
+
+
+def test_a_gemini_spec_is_a_critics_only():
+    with pytest.raises(ValueError, match="critic only"):
+        llm_models.check_spec(PRO)
+    assert llm_models.check_spec(PRO, critic=True) == PRO
+    for bad in ({**PRO, "upstream": "gemini-4-hydrogen-low"}, {**PRO, "base_url": "https://x"},
+                {**PRO, "id": "gemini:nope"}):
+        with pytest.raises(ValueError):
+            llm_models.check_spec(bad, critic=True)
+    assert llm_models.check_spec(OPUS, critic=True) == OPUS  # a critic may run on any other model as before
+
+
+@pytest.mark.parametrize("effort, model", [
+    ("", "gemini-4-hydrogen-xhigh"), ("low", "gemini-4-hydrogen-low"), ("medium", "gemini-4-hydrogen-medium"),
+    ("high", "gemini-4-hydrogen-high"), ("xhigh", "gemini-4-hydrogen-xhigh"), ("max", "gemini-4-hydrogen-xhigh"),
+])
+def test_agy_model_puts_the_effort_into_the_slug(effort, model):
+    assert llm_models.agy_model("gemini-4-hydrogen-xhigh", effort) == model
+    assert llm_models.agy_model("gemini-3-pro", effort) == "gemini-3-pro"  # a slug without an effort suffix
+
+
+@pytest.mark.parametrize("models", [
+    [{"id": "gemini:pro", "upstream": "gemini-4-hydrogen-xhigh"}],  # no title
+    [{"id": "pro", "upstream": "gemini-4-hydrogen-xhigh", "title": "P"}],  # not a reference
+    [{"id": "gemini:pro", "upstream": "gemini 4; rm", "title": "P"}],  # not an agy slug
+    [{"id": "gemini:pro", "upstream": "g-1", "title": "A"}, {"id": "gemini:pro", "upstream": "g-1", "title": "B"}],
+])
+def test_bad_gemini_catalog_is_refused(tmp_path, models):
+    import json
+
+    path = tmp_path / "gemini-models.json"
+    path.write_text(json.dumps({"schema_version": 1, "models": models}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        llm_models.gemini_models(path)
+
+
 # --- which of the names a run reported is the one the model's upstream names ------------------------------
 @pytest.mark.parametrize("upstream, names, found", [
     ("opus", ["claude-haiku-4-5", "claude-opus-5-5"], "claude-opus-5-5"),
