@@ -139,7 +139,7 @@ ADD_USER_EFFECTS = (
         "plugin",
         "hindsight",
         f"if {HINDSIGHT_ENV} exists: @vectorize-io/hindsight-coding-agents through npx"
-        " for {user} (network), and the kd-memory-facts hook (PostToolUse) added by {user} to its"
+        " for {user} (network), and the common/bin/kd-memory-facts hook (PostToolUse) added by {user} to its"
         " ~/.claude/settings.json",
     ),
     (
@@ -1299,6 +1299,7 @@ def build_plan(repo: str | os.PathLike[str], host: HostView, name: str) -> Plan:
             owner_language=deployment["owner_language"],  # the language the agents write to the owner in
             board_write="board.write" in manifest.capabilities,
             data_read="data.read" in manifest.capabilities,  # the kd-data section
+            servers_view="servers.view" in manifest.capabilities,  # the kd-server-read section
             common_path=repo / TEMPLATE,
             hindsight_path=repo / HINDSIGHT_MAP,
             tree=repo,

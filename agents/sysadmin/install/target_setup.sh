@@ -3,13 +3,14 @@
 # Idempotent, as root. deploy_target.sh runs it from the owner's machine — as a file, not through stdin.
 # usage:
 #   target_setup.sh --check [--exec-user <user>] --stage-ip <ip> --stage-alias <alias>     — a read-only precheck; exit 1 — there are blockers
-#   target_setup.sh --gate <file> --snapshot <file> --usage <file> [--forbidden <file>] --exec-gate <file> --exec-policy <file> [--app-flag <file>] [--typed-op <file>] [--critical-units '<pattern> …'] [--exec-signers <file>] [--exec-mode observe|enforce] [--replace-signers] --alias <this server's alias> --rp-id <cabinet host> --origin https://<cabinet host> --ro-key '<pub>' --exec-key '<pub>' [--exec-user <user>] [--mysql-db <database> --mysql-tables '<table> …'] [--data-key '<pub>' --data-dbs '<database> …' [--data-hidden '<database>.<table>.<column> …']] --stage-ip <ip> --stage-alias <alias> [--timezone <IANA zone>]
+#   target_setup.sh --gate <file> --snapshot <file> --usage <file> --conf-view <file> [--read-key '<pub>'] [--forbidden <file>] --exec-gate <file> --exec-policy <file> [--app-flag <file>] [--typed-op <file>] [--critical-units '<pattern> …'] [--exec-signers <file>] [--exec-mode observe|enforce] [--replace-signers] --alias <this server's alias> --rp-id <cabinet host> --origin https://<cabinet host> --ro-key '<pub>' --exec-key '<pub>' [--exec-user <user>] [--mysql-db <database> --mysql-tables '<table> …'] [--data-key '<pub>' --data-dbs '<database> …' [--data-hidden '<database>.<table>.<column> …']] --stage-ip <ip> --stage-alias <alias> [--timezone <IANA zone>]
 #   target_setup.sh --remove [--exec-user <user>] [--exec-key '<pub>'] --stage-ip <ip> --stage-alias <alias>   — with --exec-key the key's lines are removed by its blob too
 # deploy_target.sh passes the factory host (address and alias) from the deployment's host.json.
 set -euo pipefail
 GATE=/usr/local/bin/agent-ro-gate
 SNAPSHOT=/usr/local/bin/agent-sec-snapshot
 USAGE=/usr/local/bin/agent-hindsight-usage  # Hindsight usage (prints "none" on targets without Hindsight)
+CONF_VIEW=/usr/local/bin/agent-conf-view  # the gate's `conf <path>`: a config file with its values hidden
 # the deployment's own secret paths for the gate (host/gate_forbidden.json of the overlay); without --forbidden an
 # installed list stays as it is
 FORBIDDEN_DIR=/etc/agent-ro-gate
@@ -34,7 +35,7 @@ TYPED_OP=/usr/local/libexec/agent-typed-op
 TEST_ENVS=$EXEC_GATE_DIR/test-envs.json
 
 gate_src="" snapshot_src="" usage_src="" forbidden_src="" ro_key="" exec_key="" exec_user=root mysql_db="" mysql_tables="" mode=install
-data_key="" data_dbs="" data_hidden=""
+data_key="" data_dbs="" data_hidden="" conf_view_src="" read_key=""
 exec_gate_src="" exec_signers_src="" exec_mode="" replace_signers="" alias="" rp_id="" origin=""
 exec_policy_src="" critical_units="" critical_units_given="" app_flag_src="" test_envs_src="" typed_op_src=""
 stage_ip="" stage_alias="" timezone_name=UTC
@@ -45,6 +46,8 @@ while [ $# -gt 0 ]; do
     --gate) gate_src=$2; shift 2 ;;
     --snapshot) snapshot_src=$2; shift 2 ;;
     --usage) usage_src=$2; shift 2 ;;
+    --conf-view) conf_view_src=$2; shift 2 ;;
+    --read-key) read_key=$2; shift 2 ;;
     --forbidden) forbidden_src=$2; shift 2 ;;
     --exec-gate) exec_gate_src=$2; shift 2 ;;
     --exec-policy) exec_policy_src=$2; shift 2 ;;
@@ -80,6 +83,7 @@ STAGE_IP=$stage_ip
 RO_COMMENT=agent-ro@$stage_alias
 EXEC_COMMENT=agent-exec@$stage_alias
 DATA_COMMENT=agent-data@$stage_alias  # kd-data's key, forced into agent-ro-gate --data
+READ_COMMENT=agent-read@$stage_alias  # kd-server-read's key, forced into agent-ro-gate --read
 DATA_CNF=/home/agent-ro/.my-data.cnf
 # a column whose name says it holds a secret is not granted to agent_data (passwords and their hashes, API
 # keys, tokens, cookies, salts, one-time codes); --data-hidden names the deployment's others. MySQL REGEXP, any case.
@@ -288,7 +292,7 @@ if [ "$mode" = remove ]; then
   fi
   # shellcheck disable=SC2046 # the test environments' reads close with the list; the gate prints plain paths
   test_env_acl revoke $(test_env_reads "$TEST_ENVS" 2>/dev/null || true)
-  rm -f /etc/sudoers.d/agent-ro "$GATE" "$SNAPSHOT" "$USAGE" "$FORBIDDEN" "$EXEC_GATE" "$EXEC_POLICY" "$APP_FLAG" "$TYPED_OP" "$EXEC_GATE_DIR/script-off" "$EXEC_GATE_JSON" "$EXEC_SIGNERS" "$TEST_ENVS"
+  rm -f /etc/sudoers.d/agent-ro "$GATE" "$SNAPSHOT" "$USAGE" "$CONF_VIEW" "$FORBIDDEN" "$EXEC_GATE" "$EXEC_POLICY" "$APP_FLAG" "$TYPED_OP" "$EXEC_GATE_DIR/script-off" "$EXEC_GATE_JSON" "$EXEC_SIGNERS" "$TEST_ENVS"
   rm -rf "$EXEC_USED"
   rmdir "$FORBIDDEN_DIR" "$EXEC_GATE_DIR" "$(dirname "$EXEC_USED")" 2>/dev/null || true
   if [ -f /etc/mysql/debian.cnf ] && command -v mysql >/dev/null; then
@@ -308,6 +312,10 @@ fi
 case $ro_key in "ssh-ed25519 "*" $RO_COMMENT") ;; *) echo "--ro-key: expected ssh-ed25519 … $RO_COMMENT" >&2; exit 2 ;; esac
 [[ $exec_key =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,2}\ agent-exec@[A-Za-z0-9-]+$ && $exec_key == *" $EXEC_COMMENT" ]] \
   || { echo "--exec-key: expected ssh-ed25519 … $EXEC_COMMENT" >&2; exit 2; }
+[ -n "$conf_view_src" ] || { echo "--conf-view <file> is required (the gate's conf form runs it)" >&2; exit 2; }
+# the read key (kd-server-read) is optional: without it the line is not written, an installed one goes away
+[[ -z $read_key || ( $read_key =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,2}\ agent-read@[A-Za-z0-9-]+$ && $read_key == *" $READ_COMMENT" ) ]] \
+  || { echo "--read-key: expected ssh-ed25519 … $READ_COMMENT" >&2; exit 2; }
 # the data key comes with its databases, or neither; the values reach SQL and authorized_keys — strictly
 if [ -n "$data_key$data_dbs$data_hidden" ]; then
   [ -n "$data_key" ] && [ -n "$data_dbs" ] || { echo "--data-key and --data-dbs come together" >&2; exit 2; }
@@ -334,12 +342,14 @@ py=$(find_python) || { echo "no python3 ≥ 3.6" >&2; exit 1; }
 "$py" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$gate_src"
 "$py" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$snapshot_src"
 "$py" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$usage_src"
+"$py" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$conf_view_src"
 "$py" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$exec_gate_src"
 "$py" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$exec_policy_src"
 # the first line of the source is replaced by a shebang (tail -n +2): without a "#!" a line of code would be lost
 for src in "$gate_src" "$snapshot_src" "$usage_src" "$exec_gate_src"; do
   [ "$(head -c2 "$src")" = '#!' ] || { echo "$src: no shebang" >&2; exit 1; }
 done
+[ "$(head -c2 "$conf_view_src")" = '#!' ] || { echo "$conf_view_src: no shebang" >&2; exit 1; }
 
 # 1. agent-ro: login by key only (the password '*' is not "locked" for sshd), journals through groups
 id agent-ro >/dev/null 2>&1 || useradd --create-home --home-dir /home/agent-ro --shell /bin/sh agent-ro
@@ -383,6 +393,13 @@ tmp=$(mktemp)
 { echo "#!$py -I"; tail -n +2 "$usage_src" | sed "s|^ZONE = \"UTC\"  #|ZONE = \"$timezone_name\"  #|"; } > "$tmp"
 [ "$(grep -c "^ZONE = \"$timezone_name\"  #" "$tmp")" = 1 ] || { rm -f "$tmp"; echo "ERROR: the zone is not written into $usage_src" >&2; exit 1; }
 install -o root -g root -m 0755 "$tmp" "$USAGE"
+rm -f "$tmp"
+
+# 2c'. agent-conf-view (the gate's conf form; as root it reads a config agent-ro may not) — before sudoers as well:
+# its line carries the sha256 of the file just installed
+tmp=$(mktemp)
+{ echo "#!$py -I"; tail -n +2 "$conf_view_src"; } > "$tmp"
+install -o root -g root -m 0755 "$tmp" "$CONF_VIEW"
 rm -f "$tmp"
 
 # 2d. Exec gate: the exec key's forced command. The registry is read by the gate's own reader before it
@@ -521,6 +538,8 @@ trap 'rm -f "$tmp"' EXIT
 printf 'restrict,command="%s",from="%s" %s\n' "$GATE" "$STAGE_IP" "$ro_key" > "$tmp"
 # kd-data's key — the same user, MySQL only (agent-ro-gate --data); the sysadmin's line above stays
 if [ -n "$data_key" ]; then printf 'restrict,command="%s --data",from="%s" %s\n' "$GATE" "$STAGE_IP" "$data_key" >> "$tmp"; fi
+# kd-server-read's key — the same user, the read profile (agent-ro-gate --read): no login history, no protection scheme
+if [ -n "$read_key" ]; then printf 'restrict,command="%s --read",from="%s" %s\n' "$GATE" "$STAGE_IP" "$read_key" >> "$tmp"; fi
 chown root:root "$tmp"
 chmod 0644 "$tmp"
 mv -f "$tmp" /home/agent-ro/.ssh/authorized_keys
@@ -540,7 +559,7 @@ if ! grep -qxF -- "$exec_line" "$exec_auth" \
 fi
 
 # 6. SELinux (AlmaLinux): labels for the new files
-if command -v restorecon >/dev/null; then restorecon -R /home/agent-ro/.ssh "$GATE" "$SNAPSHOT" "$USAGE" "$EXEC_GATE" "$EXEC_POLICY" "$EXEC_GATE_DIR" "$(dirname "$EXEC_USED")" || true; fi
+if command -v restorecon >/dev/null; then restorecon -R /home/agent-ro/.ssh "$GATE" "$SNAPSHOT" "$USAGE" "$CONF_VIEW" "$EXEC_GATE" "$EXEC_POLICY" "$EXEC_GATE_DIR" "$(dirname "$EXEC_USED")" || true; fi
 
 # 7. MySQL: agent_ro — only SELECT on the list of tables, PROCESS and performance_schema
 if [ -n "$mysql_db" ]; then
@@ -664,6 +683,27 @@ case $out in
   "# agent-hindsight-usage v1"*) echo "Hindsight usage: $(printf '%s\n' "$out" | grep -c "^unit$(printf '\t')") units in the output" ;;
   *) echo "ERROR: the gate did not run agent-hindsight-usage: $out" >&2; exit 1 ;;
 esac
+# conf: a file of the family that only root reads — the answer comes through the helper and its sudoers line,
+# with the parameter names and without the value
+install -d -o root -g root -m 0755 "$FORBIDDEN_DIR"
+probe_conf=$FORBIDDEN_DIR/probe.env
+( umask 077; printf 'PROBE_WORD=not-for-a-reader\nPROBE_PORT=8080\n' > "$probe_conf" )
+out=$(runuser -u agent-ro -- env SSH_ORIGINAL_COMMAND="conf $probe_conf" "$GATE" 2>&1) || true
+rm -f "$probe_conf"
+case $out in
+  "PROBE_WORD=***"*"PROBE_PORT=8080"*) echo "conf: parameter names shown, values hidden (read as root through the helper)" ;;
+  *) echo "ERROR: the gate's conf form did not print the hidden view: $out" >&2; exit 1 ;;
+esac
+# the read key's mode (kd-server-read): the login history is refused, an ordinary command runs
+if runuser -u agent-ro -- env SSH_ORIGINAL_COMMAND='tail -n 1 /var/log/auth.log' "$GATE" --read >/dev/null 2>&1 \
+    || runuser -u agent-ro -- env SSH_ORIGINAL_COMMAND='last -n 1' "$GATE" --read >/dev/null 2>&1; then
+  echo "ERROR: the gate's read mode let the login history through" >&2; exit 1
+fi
+out=$(runuser -u agent-ro -- env SSH_ORIGINAL_COMMAND=uptime "$GATE" --read 2>&1) || true
+case $out in
+  *"load average"*) echo "read mode: uptime runs, the login history is refused${read_key:+; the read key is installed}" ;;
+  *) echo "ERROR: the gate's read mode did not run uptime: $out" >&2; exit 1 ;;
+esac
 if [ -n "$data_key" ]; then
   # the data key's mode: nothing but mysql, and mysql as agent_data
   if runuser -u agent-ro -- env SSH_ORIGINAL_COMMAND=uptime "$GATE" --data >/dev/null 2>&1; then
@@ -691,4 +731,4 @@ case "$rc:$out" in
   *) echo "ERROR: the exec policy did not refuse a write into sudoers.d (exit $rc): $out" >&2; exit 1 ;;
 esac
 "$py" -I "$EXEC_GATE" --check | sed 's/^/exec gate /'
-echo "done: agent-ro, the gate, sudoers, the exec key ($exec_user) behind agent-exec-gate ($exec_mode)${mysql_db:+, MySQL agent_ro → $mysql_db}${data_dbs:+, kd-data → $data_dbs}"
+echo "done: agent-ro, the gate, sudoers, the exec key ($exec_user) behind agent-exec-gate ($exec_mode)${mysql_db:+, MySQL agent_ro → $mysql_db}${data_dbs:+, kd-data → $data_dbs}${read_key:+, kd-server-read}"

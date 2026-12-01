@@ -1247,6 +1247,7 @@ _GUARDED_WORDS = (
     "agent-ro-gate",
     "agent-sec-snapshot",
     "agent-hindsight-usage",
+    "agent-conf-view",
 )
 _SSH_DIR = re.compile(
     r"(?<![\w.-])\.ssh(?![\w.-])"

@@ -31,7 +31,8 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # an agent thread with people besides its chat whose session may run on a model of its own (``threads``:
 # ``{"monitor": {"model": "<model>"}}``); absent — every session runs on the agent's ``model``.
 THREAD_SPACES = ("monitor",)
-COORDINATOR_READS = frozenset({"monitor.read"})  # the monitor's reads the coordinator may hold
+# What the coordinator may hold of the monitor and of the servers: reads only, through another user's key.
+COORDINATOR_READS = frozenset({"monitor.read", "servers.view"})
 _TOP_FIELDS = frozenset(
     {
         "schema_version",
@@ -197,14 +198,15 @@ def load_manifest(path: str | Path) -> AgentManifest:
 
 def _check_coordinator(manifest: AgentManifest) -> None:
     # Independent of the registry's declared conflicts: BOSS never gets executor rights,
-    # even if a registry entry forgot to list the conflict. monitor.read is the one
-    # monitor capability it may hold: reads of the cabinet's incidents, nothing on a server.
+    # even if a registry entry forgot to list the conflict. Of the monitor and the servers it
+    # may hold the reads only: monitor.read (the cabinet's incidents) and servers.view (the
+    # gate's read profile, the key is the data user's).
     if manifest.profile == "coordinator":
         if not {"board.read", "board.coordinate"} <= set(manifest.capabilities):
             raise ManifestError("coordinator requires board read and coordinate")
         if any(
-            cap.startswith(("git.", "forge.", "servers."))
-            or (cap.startswith("monitor.") and cap not in COORDINATOR_READS)
+            cap.startswith(("git.", "forge."))
+            or (cap.startswith(("monitor.", "servers.")) and cap not in COORDINATOR_READS)
             or cap == "board.write"
             for cap in manifest.capabilities
         ):

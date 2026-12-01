@@ -166,6 +166,7 @@
         "Bash(kd-nudge *)",
         "Bash(kd-pr *)",
         "Bash(kd-repo *)",
+        "Bash(kd-server-read *)",
         "Bash(kd-task *)",
         "Bash(kd-usage *)",
         "Bash(kd-work *)",

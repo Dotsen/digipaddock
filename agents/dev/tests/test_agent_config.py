@@ -17,7 +17,9 @@ from kd.registry import read_json_file  # noqa: E402
 FLOOR = read_json_file(ROOT / "common/claude/managed-settings.template.json")["permissions"]
 
 # M01: CLAUDE.md is the role text; the agent reads it rendered with the shared sections.
-CLAUDE = render_instruction_files(AGENT / "CLAUDE.md", agent="dev", owner_language="ru", board_write=True, data_read=True)
+CLAUDE = render_instruction_files(
+    AGENT / "CLAUDE.md", agent="dev", owner_language="ru", board_write=True, data_read=True, servers_view=True
+)
 # KD-9461: the always-loaded instruction is small; occasional procedures are playbooks read on demand. A rule that
 # lives in a playbook is looked for in PLAYBOOKS[<file>] (or in ALL, the core and every playbook together).
 HOST = naming.load_host()
@@ -26,8 +28,10 @@ PLAYBOOKS = {
     for path in sorted((AGENT / "playbooks").glob("*.md"))
 }
 ALL = CLAUDE + "\n" + "\n".join(PLAYBOOKS.values())
-# the assembled dev instruction (role text + shared sections) stays under this budget (decimal KB, as the card counts)
-CORE_BUDGET_BYTES = 50_000
+# the assembled dev instruction (role text + shared sections) stays under this budget (decimal KB, as the card counts).
+# KD-9509 raised it from 50 KB by 1.5 KB: the Managed servers section of a capability dev did not hold before
+# (`servers.view`) — its forms, refusals and exit codes are already a playbook.
+CORE_BUDGET_BYTES = 51_500
 
 
 def test_the_assembled_dev_instruction_stays_under_its_budget():

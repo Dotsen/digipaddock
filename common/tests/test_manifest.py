@@ -368,6 +368,22 @@ def test_coordinator_may_read_the_monitor_only(repo: Path) -> None:
     validate_all(repo)
 
 
+def test_coordinator_may_view_the_servers_but_holds_no_server_key(repo: Path) -> None:
+    # servers.view is the gate's read profile behind the data user's key (as data.read is);
+    # servers.read and servers.execute — the sysadmin's own keys — stay refused
+    path = repo / "agents/boss/agent.json"
+    _write(
+        path, _agent(capabilities=["board.read", "board.coordinate", "servers.view"])
+    )
+    validate_all(repo)
+    for capability in ("servers.read", "servers.execute"):
+        _write(
+            path, _agent(capabilities=["board.read", "board.coordinate", capability])
+        )
+        with pytest.raises(ValueError, match="coordinator capability conflict"):
+            validate_all(repo)
+
+
 def test_unknown_capability_and_malformed_registry_fail(repo: Path) -> None:
     path = repo / "agents/boss/agent.json"
     _write(

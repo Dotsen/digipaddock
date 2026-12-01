@@ -175,11 +175,12 @@ def test_deploy_sends_the_data_key_only_to_servers_with_databases():
     )
     assert 'cat "/home/$STAGE_DATA_USER/.ssh/agent_data_ed25519.pub"' in DEPLOY
     assert "agent-data@$STAGE$ ]]" in DEPLOY
-    assert '$mysql_args $data_args"' in DEPLOY
+    assert '$mysql_args $data_args $read_args"' in DEPLOY
     # the data user pins the same host key as the sysadmin and the exec user, written in its own name
     assert 'if [ -n "$data_user" ]; then pin_key "$data_user"; fi' in DEPLOY
     assert "chown" not in DEPLOY.split("pin_key() {")[1].split("\nEOF")[0]
-    assert '$SYSADMIN_USER $STAGE_EXEC_USER $STAGE_DATA_USER"' in DEPLOY
+    # only when a key of that user goes to the server (the data key here, the read key of kd-server-read)
+    assert '$SYSADMIN_USER $STAGE_EXEC_USER $PIN_DATA_USER"' in DEPLOY
 
 
 @pytest.mark.skipif(BASH is None, reason="no bash")

@@ -131,7 +131,7 @@ def test_artifacts_are_separate_and_complete() -> None:
     # Grants and channels go last on install and come off first on disable (spec 5.4).
     channels = ["board.read:channels", "board.write:channels", "data.read:channels", "diag.request:channels",
                 "e2e.request:channels", "factory.request:channels", "forge.review:channels", "git.mirror:channels",
-                "host.read:channels"]
+                "host.read:channels", "monitor.read:channels", "servers.view:channels"]
     assert steps["install"][-len(channels):] == channels
     assert steps["disable"][:len(channels)] == channels
     assert steps["check"] == steps["install"]
@@ -334,6 +334,7 @@ def test_own_file_reaches_only_its_holder() -> None:
         "/home/digi-dev/.ssh/config",
         "/home/digi-dev/.ssh/dev_ed25519",
         "/run/digipaddock/cap/dev",  # its own channel sockets
+        "/var/lib/digipaddock/usage.jsonl",  # usage.read: the public usage ledger
     ]
     assert (
         "/home/digi-sysadmin" in dev_agent["denyRead"]
@@ -346,7 +347,8 @@ def test_own_file_reaches_only_its_holder() -> None:
     assert "Read(//srv/digipaddock-agents/dev/**)" not in dev_deny
     # ssh-ro reads the sysadmin's key in its channel, outside the sandbox: closed inside.
     sysadmin = _sandbox(_compile("sysadmin"))["filesystem"]
-    assert sysadmin["allowRead"] == ["/home/digi-sysadmin/.claude/projects", "/run/digipaddock/cap/sysadmin"]
+    assert sysadmin["allowRead"] == ["/home/digi-sysadmin/.claude/projects", "/run/digipaddock/cap/sysadmin",
+                                     "/var/lib/digipaddock/usage.jsonl"]
     assert "/home/digi-sysadmin/.ssh" in sysadmin["denyRead"]
     assert "/home/digi-sysadmin/.claude" in sysadmin["denyRead"]  # its login and channels stay hidden
     assert "/home/digi" in sysadmin["denyRead"]  # M02: the shared home is foreign now
@@ -1086,14 +1088,24 @@ def test_the_baseline_sees_a_widening_and_not_a_narrowing() -> None:
         "added allow:Bash(curl *)",
         "added allow:Edit(//srv/digipaddock-agents/dev/memory/chats/**)",  # listed
         "added allow:Edit(//srv/digipaddock-agents/dev/memory/tasks/**)",
+        "added channel:base:digi:kd-monitor-read",  # listed (monitor.read)
         "added channel:base:digi:kd-pr",
         "added channel:data:digi-data:kd-data",  # listed (data.read)
+        "added channel:data:digi-data:kd-server-read",  # listed (servers.view)
         "added channel:self:digi-dev:kd-data *",
         "added channel:self:digi-dev:kd-forge status",  # listed (the checks of a commit, read-only)
         "added channel:self:digi-dev:kd-mirror-fetch *",
+        "added channel:self:digi-dev:kd-monitor-read incident",
+        "added channel:self:digi-dev:kd-monitor-read incidents",
+        "added channel:self:digi-dev:kd-monitor-read server",
+        "added channel:self:digi-dev:kd-monitor-read servers",
         "added channel:self:digi-dev:kd-notes add",
+        "added channel:self:digi-dev:kd-server-read *",
         "added channel:self:digi-dev:kd-work council",  # listed (the writer and its card's council)
         "added channel:self:digi-dev:kd-work council-reply",
+        "added sandbox.allowRead:/var/lib/digipaddock/usage.jsonl",  # listed (usage.read)
+        "removed deny:Bash(kd-monitor-read *)",  # listed: the command is the agent's own now
+        "removed deny:Bash(kd-usage *)",
         "removed deny:Edit(//home/digi-boss/.bashrc)",
     ]
     narrower = _snapshot("dev")
@@ -1102,6 +1114,9 @@ def test_the_baseline_sees_a_widening_and_not_a_narrowing() -> None:
     narrower["launch_settings"]["sandbox"]["network"]["allowedDomains"] = []
     narrower["acl"] = []
     narrower["settings"]["permissions"]["additionalDirectories"] = []
+    # the reads dev got since the baseline (monitor.read, usage.read) taken back as well
+    narrower["launch_settings"]["sandbox"]["filesystem"]["allowRead"] = []
+    _permissions(narrower)["deny"] += ["Bash(kd-monitor-read *)", "Bash(kd-usage *)"]
     assert policy_baseline.widenings("dev", narrower, FLOOR) == []
 
 
@@ -1163,13 +1178,15 @@ def test_executor_channels_are_the_reviewed_ones() -> None:
     # every worker reaches the base user through kd-work; and through the
     # board executor kd-task; R31: dev through the diagnostics executor kd-diag; and the
     # factory's executor kd-factory; the host reader kd-host-read; the smoke suite kd-e2e;
-    # the data user's kd-data.
+    # the data user's kd-data and kd-server-read.
     assert compiled["digi-dev"] == {
         "digi-data:kd-data",
+        "digi-data:kd-server-read",
         "digi-forge:forge_exec.py",
         "digi:kd-diag",
         "digi:kd-e2e",
         "digi:kd-factory",
+        "digi:kd-monitor-read",
         "digi:kd-task",
         "digi:kd-work",
         "digi-observe:kd-host-read",
@@ -1266,6 +1283,7 @@ def test_dev_reaches_the_owner_only_through_kd_work() -> None:
             "/opt/digipaddock/common/bin/kd-diag",
             "/opt/digipaddock/common/bin/kd-e2e",
             "/opt/digipaddock/common/bin/kd-factory",
+            "/opt/digipaddock/common/bin/kd-monitor-read",  # the monitor as the cabinet shows it, read-only
             "/opt/digipaddock/common/bin/kd-permlog",  # the private permission audit
             "/opt/digipaddock/common/bin/kd-task",
             "/opt/digipaddock/common/bin/kd-work",

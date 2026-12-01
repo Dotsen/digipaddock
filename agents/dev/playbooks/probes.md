@@ -17,6 +17,9 @@ Read this when you need a log, a journal or the code installed on stage that lie
 ## Reading outside `work/`
 
 - Readable outside `work/` and your folder: the board, `/var/log/digipaddock-forge/forge.jsonl` (your merge/comment journal; read it with the Read tool), `/var/log/digipaddock`, the projects' documentation and the GitHub mirror's copy `/srv/digipaddock-mirror` (`git.mirror`). The code installed on stage is what the base branch of the released project's clone (`main`) holds after `git fetch origin`; read it there. Do not read or print secrets (`.env`, tokens, keys, `config.ini`); the hook blocks it anyway.
+- A managed server — its state, a unit's journal, files and logs, a SQLite file, an application's settings as parameter names — you read with `kd-server-read`: `playbooks/server-read.md`. A product database (MySQL) — `kd-data` (the common rules).
+- The monitor, read-only: `kd-monitor-read incidents [--status active|open|acknowledged|resolved|all] [--server <alias>] [--level warn|crit] [--since <date>] [--q "<text>"]`, `kd-monitor-read incident P-<n>` (timeline and linked cards), `kd-monitor-read servers`, `kd-monitor-read server <alias> [--since <date>] [--all]`. Every value is masked; nothing here changes an incident — acknowledging, muting and trust are the owner's and @sysadmin's.
+- Token usage per agent: `kd-usage show --days 7`.
 
 ## Your user
 

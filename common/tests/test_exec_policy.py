@@ -137,6 +137,7 @@ def test_rule1_lets_ordinary_commands_through(command):
         "cat >> authorized_keys <<'EOF'\nssh-ed25519 AAAA x\nEOF",
         "cat > /tmp/x.sh <<'EOF'\nrm -f /usr/local/bin/agent-exec-gate\nEOF\nbash /tmp/x.sh",
         "f=agent-ro-gate; ls $f",
+        "f=agent-conf-view; cp /tmp/x $f",
         "AGENT-SEC-SNAPSHOT",
         "cp k ~/.ssh/",
         "cd $HOME && cat .ssh/config",

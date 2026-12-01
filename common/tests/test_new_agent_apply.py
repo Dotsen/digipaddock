@@ -783,6 +783,7 @@ def test_setup_scripts_run_in_lifecycle_order(
         ("develop_setup.sh", phase, "dev", "digi-dev"),
         ("mirror_read_setup.sh", phase, "dev", "digi-dev"),  # after the key's git.develop
         ("host_read_setup.sh", phase, "dev", "digi-dev"),
+        ("server_read_setup.sh", phase, "dev", "digi-dev"),
     ]
     assert all(c[1].startswith(str(REPO)) for c in calls)
 
@@ -810,14 +811,15 @@ def test_installer_grants_no_sudoers_and_enables_no_unit() -> None:
     assert not hasattr(install_apply, "OWNER_CHAT") and not hasattr(install_apply, "_token_id")
 
 
-def test_coordinator_runs_only_the_data_and_host_read_setups(
+def test_coordinator_runs_only_the_data_host_and_server_read_setups(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # host.read and data.read are the coordinator's capabilities with a module setup
+    # data.read, host.read and servers.view are the coordinator's capabilities with a module setup
     ops, _, calls = _setup_ops(tmp_path, monkeypatch)
     ops._setup(install_apply.disable_plan(REPO, "boss"), "install")
     assert _scripts(calls) == [("data_read_setup.sh", "install", "boss", "digi-boss"),
-                               ("host_read_setup.sh", "install", "boss", "digi-boss")]
+                               ("host_read_setup.sh", "install", "boss", "digi-boss"),
+                               ("server_read_setup.sh", "install", "boss", "digi-boss")]
 
 
 def test_revoke_switches_module_setup_off_after_the_grants(
@@ -901,6 +903,7 @@ def test_grant_channels_turns_the_grants_on_last(tmp_path: Path, monkeypatch: py
         ("/etc/digipaddock/agent-bin/boss/kd-monitor-read", "/opt/digipaddock/common/bin/kd-cap"),
         ("/etc/digipaddock/agent-bin/boss/kd-notes", "/opt/digipaddock/common/bin/kd-cap"),
         ("/etc/digipaddock/agent-bin/boss/kd-nudge", "/opt/digipaddock/common/bin/kd-cap"),
+        ("/etc/digipaddock/agent-bin/boss/kd-server-read", "/opt/digipaddock/common/bin/kd-cap"),
         ("/etc/digipaddock/agent-bin/boss/kd-task", "/opt/digipaddock/common/bin/kd-cap"),
         ("/etc/digipaddock/agent-bin/boss/kd-worker", "/opt/digipaddock/common/bin/kd-cap"),  # C07
     ]

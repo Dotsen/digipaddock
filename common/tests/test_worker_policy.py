@@ -207,6 +207,8 @@ def test_worker_has_no_channel_board_forge_network_or_secrets(role):
         "Bash(kd-host-read *)",  # the host reads stay with the permanent agent
         "Bash(kd-monitor-read *)",  # the monitor's reads stay with the permanent agent
         "Bash(kd-data *)",  # the databases' reads stay with the permanent agent
+        "Bash(kd-server-read *)",  # the servers' reads stay with the permanent agent
+        "Bash(kd-usage *)",  # the usage table stays with the permanent agent
     } <= set(perms["deny"])
     assert (
         sandbox["excludedCommands"] == [] and sandbox["network"]["allowedDomains"] == []

@@ -3,7 +3,7 @@
   "kinds": {
     "server_read": {
       "roles": ["sysadmin"],
-      "description": "Read a fact on a managed server with the sysadmin's reading tools (ssh-ro and its read-only commands). No change, no plan, no shell beyond the read-only gate."
+      "description": "A fact on a managed server that the lead's own server reader leaves out — the login history, the server's protection (firewall, VPN, sudoers, SSH settings, keys), a read its gate lacks — read with the sysadmin's reading tools (ssh-ro and its read-only commands). No change, no plan, no shell beyond the read-only gate."
     },
     "platform_read": {
       "roles": ["sysadmin"],

@@ -70,7 +70,7 @@ def test_sudoers_lines_are_exact_and_escaped():
     assert "agent-ro ALL=(root) NOPASSWD: /usr/bin/dmesg -T --level\\=err\\,warn" in lines
     assert "agent-ro ALL=(root) NOPASSWD: /usr/bin/du -h --max-depth\\=1 /var/lib/mysql" in lines
     assert not any("*" in line for line in lines)
-    assert len([line for line in lines if line.startswith("agent-ro ")]) == len(gate.SUDO_EXACT)
+    assert len([line for line in lines if line.startswith("agent-ro ")]) == len(gate.SUDO_EXACT) + 1  # and conf's helper
 
 
 def test_sudoers_skips_commands_missing_on_server():
@@ -81,7 +81,7 @@ def test_sudoers_skips_commands_missing_on_server():
     lines = gate.sudoers_lines(which=which, digest=lambda path: "0" * 64)
     assert not any("docker" in line for line in lines)
     assert len([ln for ln in lines if ln.startswith("agent-ro ")]) == \
-        len([f for f in gate.SUDO_EXACT if f[0] != "docker"])
+        len([f for f in gate.SUDO_EXACT if f[0] != "docker"]) + 1  # and conf's helper
     assert any(ln.endswith("sha256:" + "0" * 64 + " /usr/local/bin/agent-sec-snapshot \"\"") for ln in lines)
 
 

@@ -149,7 +149,7 @@ def test_a_failing_masker_mid_answer_prints_nothing(env, monkeypatch):
 
 # --- who may call ---------------------------------------------------------------------------------------
 def test_an_agent_without_monitor_read_is_refused_before_the_cabinet(env):
-    code, out, err = run(env, ["servers"], agent="dev")
+    code, out, err = run(env, ["servers"], agent="sysadmin")  # the monitor's own CLI is its reader
     assert (code, out) == (2, "") and "monitor.read" in err
 
 

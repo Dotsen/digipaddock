@@ -19,7 +19,7 @@
   },
   "ceiling": {
     "network_domains": [],
-    "channel_commands": ["kd-data", "kd-host-read", "kd-monitor-read", "kd-notes", "kd-task", "kd-work"],
+    "channel_commands": ["kd-data", "kd-host-read", "kd-monitor-read", "kd-notes", "kd-server-read", "kd-task", "kd-work"],
     "writable": ["work"]
   }
 }

@@ -651,12 +651,22 @@
       "added channel:self:digi-dev:kd-mirror-fetch *": "git.mirror: kd-mirror-fetch <branch> asks the forge executor (its own read-only deploy key, the mirror's pinned host key) to fetch one branch into the copy; replaces the sandbox's network to the mirror host",
       "added channel:self:digi-dev:kd-data *": "data.read (KD-211, owner 05.11.2026): kd-data <database> <SQL> asks the data executor for one read-only statement; dev holds no key and no network",
       "added channel:data:digi-data:kd-data": "data.read: the data user alone holds the data key; on the server its forced command is the gate's MySQL-only mode (one checked SELECT/SHOW/EXPLAIN/DESCRIBE, no secret columns, 30 s, 1 MB, masked), every call journaled",
+      "added channel:self:digi-dev:kd-server-read *": "servers.view (KD-9509, owner 01.12.2026: every agent reads the servers' logs and state): kd-server-read <servers> <command> asks the data executor for one read-only command; dev holds no key and no network",
+      "added channel:data:digi-data:kd-server-read": "servers.view: the data user alone holds the read key; on the server its forced command is the gate's read profile (the allowlisted read commands without the login history and the protection scheme, config values hidden, 60 s, 1 MB, masked), every call journaled, 60 a minute",
       "added allow:Edit(//srv/digipaddock-agents/dev/memory/chats/**)": "KD-9046: the session's own notes of a chat thread, inside the agent's own memory folder (Edit of memory/notes.md, the shared notes, is denied instead)",
       "added allow:Edit(//srv/digipaddock-agents/dev/memory/tasks/**)": "KD-9046: the session's own notes of a card, inside the agent's own memory folder",
       "added channel:self:digi-dev:kd-work council": "KD-9267: read-only — the council of models of a card the agent may see, as a paged text (its rounds, the critics' findings, the writer's answers); through the base executor like every kd-work form",
       "added channel:self:digi-dev:kd-work council-reply": "KD-9267: the writer's answers to the findings of its own card's council — the executor refuses anyone but the writer in the turn the cabinet started for it; writes the answers only, no card field",
       "added channel:self:digi-dev:kd-notes add": "KD-9046: appends one entry to the agent's own memory/notes.md under a lock, as the agent's own user; the sandbox no longer writes that file",
-      "added channel:self:digi-dev:kd-forge status": "KD-9337: read-only — the checks (commit statuses) of one commit of a registered project by its hash, the merged one too, so the developer sees the deploy its merge started; the forge executor reads them with the dev account's token, as kd-forge pr does; nothing is written"
+      "added channel:self:digi-dev:kd-forge status": "KD-9337: read-only — the checks (commit statuses) of one commit of a registered project by its hash, the merged one too, so the developer sees the deploy its merge started; the forge executor reads them with the dev account's token, as kd-forge pr does; nothing is written",
+      "added channel:base:digi:kd-monitor-read": "KD-9509 (owner 01.12.2026: every agent reads what the others read): monitor.read — the cabinet's incidents and servers through the base-user executor, as boss and analyst hold it; no write, nothing on a server",
+      "added channel:self:digi-dev:kd-monitor-read incident": "KD-9509: monitor.read — one incident P-n with its timeline and linked cards, read-only",
+      "added channel:self:digi-dev:kd-monitor-read incidents": "KD-9509: monitor.read — the list of incidents, read-only",
+      "added channel:self:digi-dev:kd-monitor-read server": "KD-9509: monitor.read — one server's checks and week history as the monitor recorded them, read-only",
+      "added channel:self:digi-dev:kd-monitor-read servers": "KD-9509: monitor.read — the list of servers with their state, read-only",
+      "removed deny:Bash(kd-monitor-read *)": "KD-9509: monitor.read — the command is the agent's own now; its four read forms are the channel entries above",
+      "added sandbox.allowRead:/var/lib/digipaddock/usage.jsonl": "KD-9509: usage.read — the per-agent token usage ledger (counts and cost, no transcripts), the file boss and analyst already read",
+      "removed deny:Bash(kd-usage *)": "KD-9509: usage.read — kd-usage show prints the usage table from that ledger as the agent itself; no channel, no sending"
     },
     "sysadmin": {
       "added channel:self:digi-sysadmin:kd-monitor keys": "KD-9193: read-only lookup of SSH key fingerprints in the monitor's own snapshots and baseline identities, under the agent's own user like kd-monitor list",
@@ -668,7 +678,9 @@
       "added channel:self:digi-sysadmin:kd-notes add": "KD-9046: appends one entry to the agent's own memory/notes.md under a lock, as the agent's own user",
       "added acl:read:repo-checkouts": "KD-9227: owner-authorized repo.read for server diagnosis and developer assistance; read-only source copies and history, no repository credentials, writes or network",
       "added additionalDirectories:/srv/digipaddock-repos": "KD-9227: owner-authorized repo.read for server diagnosis and developer assistance; read-only source copies and history, no repository credentials, writes or network",
-      "removed deny:Bash(kd-repo *)": "KD-9227: owner-authorized repo.read for server diagnosis and developer assistance; read-only source copies and history, no repository credentials, writes or network"
+      "removed deny:Bash(kd-repo *)": "KD-9227: owner-authorized repo.read for server diagnosis and developer assistance; read-only source copies and history, no repository credentials, writes or network",
+      "added sandbox.allowRead:/var/lib/digipaddock/usage.jsonl": "KD-9509 (owner 01.12.2026: every agent reads what the others read): usage.read — the per-agent token usage ledger (counts and cost, no transcripts), the file boss and analyst already read",
+      "removed deny:Bash(kd-usage *)": "KD-9509: usage.read — kd-usage show prints the usage table from that ledger as the agent itself; no channel, no sending"
     }
   }
 }

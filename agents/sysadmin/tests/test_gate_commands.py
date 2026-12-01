@@ -180,10 +180,10 @@ def test_sudoers_resolves_snapshot_by_absolute_path_with_empty_args():
     assert "agent-ro ALL=(root) NOPASSWD: /usr/bin/dnf -q -C check-update --security" in lines
     assert "/usr/local/bin/agent-sec-snapshot" in seen and "agent-sec-snapshot" not in seen
     assert "agent-hindsight-usage" not in seen
-    # a digest — only for the binaries from SUDO_PATHS
-    assert hashed == ["/usr/local/bin/agent-sec-snapshot", "/usr/local/bin/agent-hindsight-usage"]
+    # a digest — only for the binaries from SUDO_PATHS and the helper of `conf`
+    assert hashed == ["/usr/local/bin/agent-sec-snapshot", "/usr/local/bin/agent-hindsight-usage", gate.CONF_VIEW]
     assert not any(ln.endswith(' ""') and "sha256:" not in ln for ln in lines)
-    assert sum("sha256:" in ln for ln in lines) == 2
+    assert sum("sha256:" in ln for ln in lines) == 3
 
 
 def test_sudoers_skips_snapshot_when_binary_absent():

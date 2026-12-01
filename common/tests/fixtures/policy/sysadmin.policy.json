@@ -31,7 +31,8 @@
     "net.egress",
     "repo.read",
     "servers.execute",
-    "servers.read"
+    "servers.read",
+    "usage.read"
   ],
   "channels": [
     {
@@ -214,6 +215,7 @@
       "repo.read:wrappers",
       "servers.execute:wrappers",
       "servers.read:wrappers",
+      "usage.read:wrappers",
       "board.read:read-grants",
       "repo.read:read-grants",
       "servers.execute:read-grants",
@@ -258,6 +260,7 @@
       "repo.read:wrappers",
       "servers.execute:wrappers",
       "servers.read:wrappers",
+      "usage.read:wrappers",
       "board.read:read-grants",
       "repo.read:read-grants",
       "servers.execute:read-grants",
@@ -298,7 +301,8 @@
       "filesystem": {
         "allowRead": [
           "/home/digi-sysadmin/.claude/projects",
-          "/run/digipaddock/cap/sysadmin"
+          "/run/digipaddock/cap/sysadmin",
+          "/var/lib/digipaddock/usage.jsonl"
         ],
         "denyRead": [
           "/etc/digi-exec",
@@ -430,7 +434,7 @@
         "Bash(kd-monitor-read *)",
         "Bash(kd-nudge *)",
         "Bash(kd-pr *)",
-        "Bash(kd-usage *)",
+        "Bash(kd-server-read *)",
         "Bash(kd-worker *)",
         "Bash(rsync *)",
         "Bash(scp *)",

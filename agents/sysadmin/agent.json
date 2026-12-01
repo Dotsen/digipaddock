@@ -3,6 +3,6 @@
   "name": "sysadmin",
   "threads": {"monitor": {"model": "claude-sonnet-5-5"}},
   "profile": "sysadmin",
-  "capabilities": ["board.read", "board.write", "diag.request", "docs.read", "host.read", "monitor.manage", "net.egress", "repo.read", "servers.execute", "servers.read"],
+  "capabilities": ["board.read", "board.write", "diag.request", "docs.read", "host.read", "monitor.manage", "net.egress", "repo.read", "servers.execute", "servers.read", "usage.read"],
   "runtime": {"sandbox_profile": "sysadmin-v1", "working_directory": "work"}
 }

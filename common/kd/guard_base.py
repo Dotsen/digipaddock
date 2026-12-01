@@ -23,6 +23,10 @@ TILDE = re.compile(r"(?<![^\s=:>])~([a-z_][a-z0-9_-]*)?(?=/|\s|$)")
 HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?!\w)")
 LITERAL = re.compile(r"[\"'\\]")
 AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+# An application's config file (config.ini, .env and their copies): a guard refuses a command that names one —
+# except as the read gate's `conf <path>` (parameter names, the values hidden), see conf_reads.
+CONF_NAMES = re.compile(r"config\.ini|(?<![\w-])\.env\b")
+CONF_READ = re.compile(r"conf /[A-Za-z0-9_.@%+:,/-]+")
 
 
 def expand_home(text: str, home: str) -> str:
@@ -98,6 +102,21 @@ def tokens(command: str) -> List[str]:
     lexer.whitespace_split = True
     lexer.commenters = ""  # otherwise "a#b" would cut off the rest of the command
     return list(lexer)
+
+
+def conf_reads(words: List[str], readers: Sequence[str]) -> List[int]:
+    """Indexes of the words that are `conf <path>` as the whole remote command of a server reader (ssh-ro,
+    kd-server-read): the reader in command position by its bare name (a path in front is some other file of that
+    name), its servers, this one argument, then nothing or an operator.
+    Only there may a command name a config file: the gate prints its parameter names and hides the values."""
+    found = []
+    for i, word in enumerate(words):
+        if (CONF_READ.fullmatch(word) and i >= 2
+                and naming.canonical_command(words[i - 2]) in readers
+                and (i == 2 or words[i - 3] in OPERATORS)
+                and (i + 1 == len(words) or words[i + 1] in OPERATORS)):
+            found.append(i)
+    return found
 
 
 def runs_sudo(local: List[str]) -> bool:

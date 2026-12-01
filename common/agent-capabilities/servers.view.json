@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "name": "servers.view",
+  "module": "data",
+  "description": "Read-only commands on the connected servers through kd-server-read: only the data user holds the read key; the gate's read profile leaves out the login history and the server's protection scheme and hides config values; 60 s, 1 MB, masked; every call is journaled, 60 a minute.",
+  "shell": "none",
+  "dependencies": [],
+  "conflicts": [],
+  "resources": [
+    {"name": "server-inventory", "access": "via-wrapper"},
+    {"name": "servers-enabled", "access": "via-wrapper"}
+  ],
+  "wrappers": [
+    {
+      "command": "kd-server-read",
+      "source": "common/bin/kd-server-read",
+      "subcommands": [],
+      "approval": "allow",
+      "run_as": "@data@",
+      "executor": "common/bin/kd-server-read"
+    }
+  ],
+  "validator": null,
+  "setup": "common/install/server_read_setup.sh",
+  "sandbox_ceiling": {
+    "network_domains": [],
+    "channel_commands": ["kd-server-read"]
+  },
+  "lifecycle": {
+    "install": ["executor-user", "setup", "wrappers", "channels"],
+    "check": ["executor-user", "setup", "wrappers", "channels"],
+    "disable": ["channels", "setup"]
+  }
+}

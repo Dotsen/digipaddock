@@ -41,7 +41,7 @@ def executor(env, agent, request):
     return env.call("digi", {**request, "agent": agent})
 
 
-@pytest.mark.parametrize("agent", ["boss", "analyst"])
+@pytest.mark.parametrize("agent", ["boss", "analyst", "dev"])
 def test_an_agent_with_monitor_read_reads_incidents_and_servers_through_the_executor(env, agent):
     got = executor(env, agent, {"op": "incident.get", "incident": "P-1"})
     assert (got["incident"]["id"], got["incident"]["status"], got["incident"]["server"]) == ("P-1", "open", "app1")
@@ -62,7 +62,7 @@ def test_boss_links_a_card_to_an_incident_with_its_label(env):
 
 
 @pytest.mark.parametrize("request_", READS, ids=lambda r: r["op"])
-@pytest.mark.parametrize("agent", ["dev", "sysadmin", "nobody-here", ""])
+@pytest.mark.parametrize("agent", ["sysadmin", "nobody-here", ""])  # dev holds it since KD-9509
 def test_an_executor_naming_an_agent_without_monitor_read_is_refused(env, agent, request_):
     # dev and sysadmin hold no monitor.read in their manifests; an unknown or missing name is no agent
     with pytest.raises(api.ApiError) as raised:
@@ -107,7 +107,7 @@ WRITES = [
 
 
 @pytest.mark.parametrize("request_", WRITES, ids=lambda r: r["op"])
-@pytest.mark.parametrize("agent", ["boss", "analyst"])
+@pytest.mark.parametrize("agent", ["boss", "analyst", "dev"])
 def test_monitor_read_opens_no_write(env, agent, request_):
     before = env.store._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
     with pytest.raises(api.ApiError) as raised:

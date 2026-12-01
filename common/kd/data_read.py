@@ -146,14 +146,15 @@ def check(database: str, sql: str) -> str:
     return command
 
 
-def ssh_argv(home: str, host: str, remote: str) -> list:
-    """ssh with nothing of anyone else's: this key only, the pinned host key, no agent, no prompt."""
+def ssh_argv(home: str, host: str, remote: str, key: str = KEY_FILE) -> list:
+    """ssh with nothing of anyone else's: this key only, the pinned host key, no agent, no prompt.
+    key — the data user's key file for the call (kd-server-read has its own)."""
     return [
         SSH,
         "-F",
         "/dev/null",
         "-i",
-        f"{home}/{KEY_FILE}",
+        f"{home}/{key}",
         "-o",
         "BatchMode=yes",
         "-o",

@@ -46,8 +46,11 @@ FORGE_USER, EXEC_USER = naming.service_user("forge"), naming.service_user("exec"
 SECRETS = re.compile(r"/etc/digipaddock/forge|(?<![\w-])forge/|" + naming.token_files_re() + r"|\.ssh/|_ed25519"
                      r"|\.credentials\.json|claude\.env|pult\.env|/etc/digipaddock/llm|coding-agent\.json|coding-agent\.env|\.hindsight/|/etc/hindsight|"
                      + re.escape(FORGE_USER) + "|" + re.escape(EXEC_USER)
-                     + r"|\.git-credentials|config\.ini|(?<![\w-])\.env\b")
+                     + r"|\.git-credentials")
 SECRETS_WHY = f"секреты и чужие учётки недоступны (ключи, токены, память, {FORGE_USER}/{EXEC_USER})"
+# config.ini and .env are named only in kd-server-read <servers> 'conf <path>': parameter names, the values hidden
+CONF_WHY = SECRETS_WHY + "; файл настроек приложения — только kd-server-read <сервер> 'conf <путь>' (значения скрыты)"
+SERVER_READERS = ("kd-server-read",)
 GIT_BAD = {"push": "git push запрещён — PR только через kd-pr", "rebase": "git rebase запрещён — историю не переписывать",
            "remote": "git remote запрещён", "config": "git config запрещён", "tag": "git tag запрещён",
            "filter-branch": "git filter-branch запрещён", "pull": "git pull запрещён — git fetch origin && git merge origin/<ветка>",
@@ -705,10 +708,24 @@ def _position(words: List[str], segs: List[List[str]], tool: str) -> bool:
     return any(named(w) for w in words) and not any(named(shell.cmd(shell.command_argv(s))) for s in segs)
 
 
+def _conf_names(command: str) -> int:
+    """How many config file names the command may hold: those inside `conf <path>`, the whole remote command of
+    kd-server-read in command position. 0 when the command does not parse."""
+    try:
+        words = gb.tokens(command)
+    except ValueError:
+        return 0
+    return sum(len(gb.CONF_NAMES.findall(words[i])) for i in gb.conf_reads(words, SERVER_READERS))
+
+
 def decide(command: str, cwd: Optional[str] = None) -> Optional[str]:
+    conf_names = _conf_names(command)
     for text in (command, command.replace("\\\n", "")):  # both with comments and after joining lines — the stricter way
-        if SECRETS.search(text) or SECRETS.search(shell.parse(text).flat):
-            return SECRETS_WHY
+        for form in (text, shell.parse(text).flat):
+            if SECRETS.search(form):
+                return SECRETS_WHY
+            if len(gb.CONF_NAMES.findall(form)) != conf_names:  # every such name is the conf form's own
+                return CONF_WHY
     # as bash does: \+newline joins, comments and heredoc bodies are data (* item, [link], # in a PR body)
     command, unsafe_heredoc = _lex(command)
     if unsafe_heredoc:

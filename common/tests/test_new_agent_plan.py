@@ -427,6 +427,7 @@ def test_order_states_where_each_right_is_granted(host: Host) -> None:
         ("link", "/etc/digipaddock/agent-bin/boss/kd-monitor-read"),
         ("link", "/etc/digipaddock/agent-bin/boss/kd-notes"),
         ("link", "/etc/digipaddock/agent-bin/boss/kd-nudge"),
+        ("link", "/etc/digipaddock/agent-bin/boss/kd-server-read"),
         ("link", "/etc/digipaddock/agent-bin/boss/kd-task"),
         ("link", "/etc/digipaddock/agent-bin/boss/kd-worker"),
         ("unit", "digipaddock-cap.target"),
@@ -641,13 +642,15 @@ def test_module_setup_runs_after_user_data_and_before_any_grant(host: Host) -> N
         # after git.develop, whose key it uses
         ("/opt/digipaddock/agents/dev/install/mirror_read_setup.sh", "git.mirror"),
         ("/opt/digipaddock/common/install/host_read_setup.sh", "host.read"),
+        ("/opt/digipaddock/common/install/server_read_setup.sh", "servers.view"),
     ]
     first = kinds.index("setup")
     assert kinds.index("trust") < first and kinds[first + 1 : first + 3] == ["setup", "setup"]
     assert first + 3 <= kinds.index("board-grant")
-    # The coordinator's module setups are the data user's and the host reader's
+    # The coordinator's module setups are the data user's (its two keys) and the host reader's
     assert [a.target for a in host.plan().actions if a.kind == "setup"] == [
-        "/opt/digipaddock/common/install/data_read_setup.sh", "/opt/digipaddock/common/install/host_read_setup.sh"]
+        "/opt/digipaddock/common/install/data_read_setup.sh", "/opt/digipaddock/common/install/host_read_setup.sh",
+        "/opt/digipaddock/common/install/server_read_setup.sh"]
 
 
 def test_dev_agent_gets_read_only_board_access(host: Host) -> None:

@@ -43,7 +43,9 @@ ALWAYS = (
 )
 LOCAL = (
     (re.compile(r"\.ssh/|_ed25519"), "ключи SSH недоступны"),
-    (re.compile(r"config\.ini|(?<![\w-])\.env\b|\.my\.cnf|debian\.cnf"), "файлы с паролями читать нельзя"),
+    # config.ini and .env pass only inside ssh-ro <server> 'conf <path>' (names, the values hidden): _without_ro_exact
+    (re.compile(guard_base.CONF_NAMES.pattern + r"|\.my\.cnf|debian\.cnf"),
+     "файлы с паролями читать нельзя — кроме ssh-ro <сервер> 'conf <путь>' (имена параметров, значения скрыты)"),
     # KD_MONITOR_STATE/KD_MONITOR_CONFIG=… kd-monitor tick would publish pages from a planted state
     (re.compile(r"(^|[\s=])KD_MONITOR_[A-Z_]*="),
      "kd-monitor работает только со своим состоянием и конфигом: KD_MONITOR_* не переопределяются"),
@@ -237,10 +239,14 @@ def unquoted_ro(words: List[str]) -> bool:
 
 
 def _without_ro_exact(words: List[str]) -> List[str]:
-    """The words with an ssh-ro remote command (in command position, as one argument) from RO_EXACT replaced by its name."""
+    """The words with an ssh-ro remote command (in command position, as one argument) from RO_EXACT replaced by its
+    name, and with the config file's name taken out of the gate's `conf <path>` (its directory stays under the rules)."""
     out: List[str] = []
+    conf = set(guard_base.conf_reads(words, ("ssh-ro",)))
     for i, word in enumerate(words):
-        if (word in RO_EXACT and i >= 2 and posixpath.basename(words[i - 2]) == "ssh-ro"
+        if i in conf:
+            word = guard_base.CONF_NAMES.sub("", word)
+        elif (word in RO_EXACT and i >= 2 and posixpath.basename(words[i - 2]) == "ssh-ro"
                 and (i == 2 or words[i - 3] in OPERATORS)):
             word = word.split()[0]
         out.append(word)

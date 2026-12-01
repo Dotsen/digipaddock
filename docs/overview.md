@@ -90,6 +90,7 @@ An unclear task is settled in a real dialogue with the owner: as many questions 
 | Chain plans: stages of one role in one project run on one branch per repository they commit into, without the owner's acceptance of each — a code review in every changed repository and the coordinator's gate between stages, one pull request per repository and one acceptance at the end | implemented; run live in one repository and across two |
 | Installing a deployment from the two repositories with one bootstrap | running; not yet run on an empty host |
 | Read-only queries of the product databases (`kd-data`) | running |
+| Every agent type reads the managed servers (`kd-server-read`): the gateway's read profile, without the login history and the protection scheme, settings as parameter names only | implemented; awaiting its first release |
 | Capabilities for new kinds of work: browser, search, analytics, publishing | idea |
 | Communicator type: agents that talk to customers or an audience | idea |
 | Codex as an alternative agent engine | idea |

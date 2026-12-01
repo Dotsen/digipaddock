@@ -70,10 +70,11 @@ SPEC_CAPABILITIES = {
     "e2e.request": "e2e",  # fixed prepared smoke suite
     "monitor.read": "monitor",  # the monitor's incidents and servers through kd-monitor-read
     "data.read": "data",  # read-only SQL on the servers' product databases through kd-data
+    "servers.view": "data",  # read-only commands on the connected servers through kd-server-read
 }
 # net.egress is every agent's — it names no host itself, the launch adds the host's standing exit.
 SPEC_BOSS_CAPABILITIES = {"board.read", "board.coordinate", "agent.nudge", "data.read", "host.read", "monitor.read",
-                          "net.egress", "usage.read", "worker.request"}
+                          "net.egress", "servers.view", "usage.read", "worker.request"}
 # Spec section 4.6: no generic edit, status choice, title, description or AC.
 SPEC_BOSS_BOARD = (
     "comment",
@@ -459,6 +460,7 @@ def test_module_setup_scripts_are_lifecycle_steps() -> None:
         "repo.read": "common/install/repo_setup.sh",  # a common module, no agent of its own
         "host.read": "common/install/host_read_setup.sh",  # the host reader's groups and ACLs
         "data.read": "common/install/data_read_setup.sh",  # the data key and its journal
+        "servers.view": "common/install/server_read_setup.sh",  # the read key and its journal, the same user
     }
     assert capabilities["repo.read"]["lifecycle"] == {
         "install": ["setup", "wrappers", "read-grants"],
@@ -653,7 +655,10 @@ MUTATIONS = [
     ("profile-conflict", _pro("developer", ("capability_ceiling",), ["board.read", "forge.review", "git.develop", "servers.read"]), "conflicting"),
     ("profile-dependency", _pro("coordinator", ("capability_ceiling",), ["agent.nudge", "board.coordinate", "usage.read"]), "closed under dependencies"),
     ("coordinate-elsewhere", _pro("developer", ("capability_ceiling",), ["board.coordinate", "board.read", "git.develop"]), "coordinator profile only"),
-    ("legacy-new-capability", _pro("sysadmin", ("capability_ceiling",), ["board.read", "board.write", "diag.request", "host.read", "monitor.manage", "servers.execute", "servers.read", "usage.read"]), "widens the policy baseline"),
+    ("legacy-new-capability", _both(
+        _pro("sysadmin", ("capability_ceiling",), ["board.read", "board.write", "diag.request", "docs.read", "host.read", "monitor.manage", "monitor.read", "net.egress", "repo.read", "servers.execute", "servers.read", "usage.read"]),
+        _box("sysadmin-v1", ("ceiling", "channel_commands"), ["kd-admin-critical", "kd-admin-propose", "kd-admin-propose-action", "kd-admin-run", "kd-diag", "kd-host-read", "kd-monitor", "kd-monitor-read", "kd-notes", "kd-task", "kd-work", "ssh-exec", "ssh-ro"])),
+     "widens the policy baseline"),
     # sandbox stays fail-closed and tight
     ("sandbox-optional", _box("coordinator-v1", ("settings", "failIfUnavailable"), False), "fail-closed"),
     ("sandbox-unsandboxed", _box("developer-v1", ("settings", "allowUnsandboxedCommands"), True), "fail-closed"),
@@ -1019,17 +1024,20 @@ def test_repo_read_is_a_grant_and_a_wrapper_without_a_shell() -> None:
     assert (checkouts.kind, checkouts.path, checkouts.secret) == ("dir", "/srv/digipaddock-repos", False)
     profile = read_json_object(ROOT / PROFILES / "analyst.json")
     assert profile["capability_ceiling"] == ["board.read", "board.write", "data.read", "docs.read", "host.read",
-                                             "monitor.read", "net.egress", "repo.read", "usage.read"]
+                                             "monitor.read", "net.egress", "repo.read", "servers.view",
+                                             "usage.read"]
     assert profile["sandbox_profiles"] == ["analyst-v1"]
     sandbox = read_json_object(ROOT / "common/agent-sandboxes/analyst-v1.json")
     assert sandbox["ceiling"] == {"network_domains": [], "channel_commands": ["kd-data", "kd-host-read",
                                                                              "kd-monitor-read", "kd-notes",
-                                                                             "kd-task", "kd-work"],
+                                                                             "kd-server-read", "kd-task",
+                                                                             "kd-work"],
                                   "writable": ["work"]}
 
 
-def test_monitor_read_is_a_base_executor_for_boss_and_analyst_only() -> None:
-    # The monitor's reads through kd-monitor-read — coordinator and analyst, not dev or sysadmin
+def test_monitor_read_is_a_base_executor_for_every_agent_but_the_sysadmin() -> None:
+    # The monitor's reads through kd-monitor-read — coordinator, analyst and developer; the sysadmin reads and
+    # manages the monitor with kd-monitor (monitor.manage)
     registry = _tracked()
     entry = registry.capabilities["monitor.read"]
     assert entry["shell"] == "none" and entry["conflicts"] == [] and entry["resources"] == []
@@ -1039,8 +1047,8 @@ def test_monitor_read_is_a_base_executor_for_boss_and_analyst_only() -> None:
         "kd-monitor-read", "digi", "common/bin/kd-monitor-read")
     assert wrapper["subcommands"] == ["incident", "incidents", "server", "servers"]
     holders = {name for name, profile in registry.profiles.items() if "monitor.read" in profile["capability_ceiling"]}
-    assert holders == {"coordinator", "analyst"}
-    for agent, holds in (("boss", True), ("analyst", True), ("dev", False), ("sysadmin", False)):
+    assert holders == {"coordinator", "analyst", "developer"}
+    for agent, holds in (("boss", True), ("analyst", True), ("dev", True), ("sysadmin", False)):
         manifest = read_json_object(ROOT / "agents" / agent / "agent.json")
         assert ("monitor.read" in manifest["capabilities"]) is holds, agent
 
@@ -1062,6 +1070,32 @@ def test_data_read_is_the_data_users_executor_for_analyst_dev_and_boss_only() ->
     for agent, holds in (("analyst", True), ("dev", True), ("boss", True), ("sysadmin", False)):
         manifest = read_json_object(ROOT / "agents" / agent / "agent.json")
         assert ("data.read" in manifest["capabilities"]) is holds, agent
+
+
+def test_servers_view_is_the_data_users_second_executor_for_analyst_dev_and_boss_only() -> None:
+    # kd-server-read under the data user, which holds the read key next to kd-data's: one module, one channel.
+    # The sysadmin reads servers with its own key (servers.read, the full profile) and does not hold it.
+    registry = _tracked()
+    entry = registry.capabilities["servers.view"]
+    assert entry["module"] == "data" and entry["shell"] == "none" and entry["validator"] is None
+    assert entry["dependencies"] == [] and entry["conflicts"] == []
+    assert entry["setup"] == "common/install/server_read_setup.sh"
+    assert entry["sandbox_ceiling"] == {"network_domains": [], "channel_commands": ["kd-server-read"]}
+    assert all(r["access"] == "via-wrapper" for r in entry["resources"])
+    [wrapper] = entry["wrappers"]
+    assert (wrapper["command"], wrapper["run_as"], wrapper["executor"], wrapper["source"], wrapper["approval"]) == (
+        "kd-server-read", "digi-data", "common/bin/kd-server-read", "common/bin/kd-server-read", "allow")
+    assert wrapper["subcommands"] == []
+    assert entry["lifecycle"] == registry.capabilities["data.read"]["lifecycle"]
+    holders = {name for name, profile in registry.profiles.items() if "servers.view" in profile["capability_ceiling"]}
+    assert holders == {"analyst", "coordinator", "developer"}
+    for agent, holds in (("analyst", True), ("dev", True), ("boss", True), ("sysadmin", False)):
+        manifest = read_json_object(ROOT / "agents" / agent / "agent.json")
+        assert ("servers.view" in manifest["capabilities"]) is holds, agent
+    for sandbox, holds in (("analyst-v1", True), ("coordinator-v1", True), ("developer-v1", True),
+                           ("sysadmin-v1", False)):
+        ceiling = read_json_object(ROOT / f"common/agent-sandboxes/{sandbox}.json")["ceiling"]
+        assert ("kd-server-read" in ceiling["channel_commands"]) is holds, sandbox
 
 
 def test_servers_read_runs_in_the_sandbox_behind_the_guard() -> None:
@@ -1129,3 +1163,16 @@ def test_net_egress_is_every_agents_capability() -> None:
     for agent in ("dev", "analyst", "boss", "sysadmin"):
         manifest = read_json_object(ROOT / "agents" / agent / "agent.json")
         assert "net.egress" in manifest["capabilities"], agent
+
+
+def test_usage_read_is_every_agents_own_read_of_the_usage_table() -> None:
+    # kd-usage show as the agent itself over the public ledger: no channel, no transcripts
+    registry = _tracked()
+    entry = registry.capabilities["usage.read"]
+    [wrapper] = entry["wrappers"]
+    assert (wrapper["command"], wrapper["subcommands"], wrapper["run_as"]) == ("kd-usage", ["show"], "self")
+    holders = {name for name, profile in registry.profiles.items() if "usage.read" in profile["capability_ceiling"]}
+    assert holders == {"coordinator", "analyst", "developer", "sysadmin"}
+    for agent in ("boss", "analyst", "dev", "sysadmin"):
+        manifest = read_json_object(ROOT / "agents" / agent / "agent.json")
+        assert "usage.read" in manifest["capabilities"], agent

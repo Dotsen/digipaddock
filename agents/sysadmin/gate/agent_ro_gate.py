@@ -348,6 +348,21 @@ def _systemctl(args: List[str]) -> List[str]:
     for unit in positional[1:]:
         if not UNIT.match(unit):
             raise Deny("systemctl: недопустимое имя юнита: " + unit)
+    if _profile == "read" and positional[0] == "status":
+        # status ends with the unit's last journal lines, whoever wrote them; the journal has its own form
+        if any(opt in ("-n", "--lines") for opt, _ in opts):
+            raise Deny("systemctl status: в этом профиле без строк журнала (-n); журнал службы: journalctl -u <юнит>")
+        if "--" in args:  # after it every word is a unit to systemctl, the gate's own --lines=0 too
+            raise Deny("systemctl status: в этом профиле без «--»: systemctl status <юнит>")
+        # the second layer: the status of a unit whose journal is closed is closed, and a pattern or a session
+        # scope cannot be checked against that list
+        for value in positional[1:]:
+            unit = value if UNIT_SUFFIX.search(value) else value + ".service"
+            if not READ_UNIT.match(unit):
+                raise Deny("systemctl status: юнит — точное имя службы, сокета или таймера, без шаблонов: " + value)
+            if READ_UNITS_DENIED.match(unit):
+                raise Deny(READ_WHY + "systemctl status " + value)
+        return ["--lines=0"] + list(args)  # before the verb: nothing a caller writes can turn it into a unit
     return list(args)
 
 
@@ -406,7 +421,25 @@ def _journalctl(args: List[str]) -> List[str]:
             raise Deny(PIPE_WHY)
         if not JOURNAL_MATCH.match(word):
             raise Deny("journalctl: недопустимый аргумент: " + word)
+    if _profile == "read":
+        return _journal_read(args, opts, positional)
     return list(args)
+
+
+def _journal_read(args: List[str], opts: Opts, positional: List[str]) -> List[str]:
+    """The read profile's journal: a service's own, by its unit, in the one output whose entries the gate can tell
+    apart (drop_private). No free matches, identifiers, fields or other outputs: each is a way around the unit."""
+    units = [value or "" for opt, value in opts if opt in ("-u", "--unit")]
+    other = sorted({opt for opt, _ in opts} - READ_JOURNAL_OPTS)
+    if other or not units or "--" in args or not all(SIGNED.match(word) for word in positional):
+        raise Deny("journalctl: " + READ_JOURNAL_FORM + ("; не разрешено: " + ", ".join(other) if other else ""))
+    for value in units:
+        unit = value if UNIT_SUFFIX.search(value) else value + ".service"  # as systemd reads a bare name
+        if not READ_UNIT.match(unit):
+            raise Deny("journalctl: юнит — точное имя службы, сокета или таймера, без шаблонов: " + value)
+        if READ_UNITS_DENIED.match(unit):
+            raise Deny(READ_WHY + "journalctl -u " + value)
+    return list(args) + ["-o", "short-iso"]
 
 
 def journal_grep(args: Sequence[str]) -> Optional[Tuple[List[str], Optional[int], bool]]:
@@ -480,6 +513,96 @@ VALIDATORS.update({
 })
 
 
+# --- the read profile ------------------------------------------------------------
+# `agent-ro-gate --read` is the forced command of the read key (kd-server-read: every agent that reads servers).
+# It is the full profile without the login history and the server's protection scheme — who logged in and from
+# where, the firewall, the VPN, sudoers, root's keys, the SSH settings — and without the platform's own trees
+# (on the factory host the gate must not be a second door past kd-host-read). Those stay with the sysadmin's key.
+READ_WHY = "это читает только сисадмин (история входов и схема защиты сервера): "
+READ_DENIED = dict.fromkeys(
+    ("last", "who", "wg", "iptables", "ip6tables", "nft", "ufw", "fail2ban-client", "ssh-keygen",
+     "agent-sec-snapshot", "agent-hindsight-usage"), READ_WHY)
+READ_DENIED["mysql"] = "базы читает kd-data (свой ключ и пользователь MySQL без секретных столбцов): "
+# The root forms the profile keeps: the server's state. A new form of SUDO_EXACT is closed here until it is listed.
+READ_SUDO = frozenset((
+    ("crontab", "-l", "-u", "root"),
+    ("docker", "ps"), ("docker", "ps", "-a"),
+    ("ss", "-tlnpu"),
+    ("du", "-sh", "/var/lib/mysql"), ("du", "-h", "--max-depth=1", "/var/lib/mysql"),
+    ("dmesg", "-T"), ("dmesg", "-T", "--level=err,warn"),
+    ("needrestart", "-b", "-r", "l"),
+    ("certbot", "certificates"),
+    ("dnf", "-q", "-C", "check-update", "--security"), ("dnf", "needs-restarting", "-r"),
+))
+READ_FORBIDDEN = tuple(re.compile(p, re.ASCII) for p in (
+    # who logged in; syslog and messages carry the same sshd/sudo/logind lines (a service's own records are in
+    # journalctl -u <unit>); daemon.log carries systemd's own "Started Session 42 of user root."; cloud-init prints
+    # the table of root's authorized keys
+    r"^/var/log/(auth\.log|secure|btmp|wtmp|lastlog|faillog|tallylog|syslog|messages|daemon\.log|sudo\.log|"
+    r"fail2ban\.log|ufw\.log|openvpn\.log|cloud-init(-output)?\.log)([.-][^/]*)?$",
+    # postgresql: the memory server's database on the factory host — its log carries a failed statement whole
+    r"^/var/log/(audit|journal|sudo-io|openvpn|firewalld|postgresql|digipaddock[^/]*)(/|$)",
+    r"^/etc/(ssh|ufw|fail2ban|firewalld|wireguard|openvpn|pam\.d|security|agent-ro-gate|agent-exec-gate|"
+    r"digipaddock|hindsight|claude-code|postgresql)(/|$)",
+    r"^/etc/sudoers",  # and sudoers.d
+    r"^/etc/ip6?tables",  # the directory and Debian's /etc/iptables.up.rules, /etc/iptables.rules
+    r"^/etc/nftables",
+    r"^/etc/sysconfig/(ip6?tables|nftables)",
+    r"^/etc/hosts\.(allow|deny)$",
+    r"^/opt/digipaddock(/|$)",
+))
+READ_JOURNAL_OPTS = frozenset((
+    "-u", "--unit", "-n", "--lines", "-S", "--since", "-U", "--until", "-p", "--priority", "-r", "--reverse",
+    "-b", "--boot", "-e", "--pager-end", "-g", "--grep", "--case-sensitive", "-q", "--quiet", "-a", "--all",
+    "-l", "--full", "--no-full", "--utc", "--no-pager"))
+READ_JOURNAL_FORM = ("в этом профиле журнал читается по юниту: journalctl -u <юнит> [-n N] [--since …] [--until …] "
+                     "[-p …] [-b] [-r] [-g шаблон]; весь журнал читает сисадмин")
+SIGNED = re.compile(r"^[+-]\d+$", re.ASCII)  # the word after -b
+UNIT_SUFFIX = re.compile(r"\.(service|socket|timer|path|mount|automount|swap|device|target|scope|slice)$", re.ASCII)
+READ_UNIT = re.compile(r"^[A-Za-z0-9@:._-]+\.(service|socket|timer|path|mount|target)$", re.ASCII)  # no session scopes
+# the units of the login and of the server's protection, and the platform's own
+READ_UNITS_DENIED = re.compile(
+    r"^(sshd?([@-].*)?|sshguard|systemd-logind|systemd-user-sessions|fail2ban|ufw|firewalld|nftables|ip6?tables|"
+    r"netfilter-persistent|wg-quick@.*|openvpn.*|user@.*|user-runtime-dir@.*|(serial-)?getty@.*|auditd|polkit|"
+    r"digipaddock-.*|hindsight-.*)\.[a-z]+$", re.ASCII)
+# A service that calls sudo or su writes their records into its own journal: those leave the output by the entry's
+# identifier — in -o short-iso the third word, up to "[" or ":".
+PRIVATE_IDENTS = frozenset((
+    b"sudo", b"su", b"sshd", b"sshd-session", b"login", b"pkexec", b"polkitd", b"runuser", b"unix_chkpwd",
+    b"systemd-logind", b"passwd", b"chpasswd", b"chage", b"useradd", b"usermod", b"userdel", b"groupadd",
+    b"groupmod", b"agent-ro-gate", b"agent-exec-gate"))
+JOURNAL_ENTRY = re.compile(rb"^\d{4}-\d\d-\d\dT\S+ \S+ ([^\s\[:]+)")
+_profile = "full"  # "read" while a command of the read key is checked and served
+
+
+def private_entry(entry: bytes) -> bool:
+    """A journal entry (-o short-iso) written by the login or by sudo."""
+    match = JOURNAL_ENTRY.match(entry)
+    return bool(match) and match.group(1).rsplit(b"/", 1)[-1].lower() in PRIVATE_IDENTS
+
+
+def drop_private(output: bytes) -> bytes:
+    """journalctl's -o short-iso output without the entries of PRIVATE_IDENTS. An entry is its first line and the
+    indented lines under it; "\\n" alone ends a line (with -a a message may carry any other byte)."""
+    kept, keep = [], True
+    for line in output.split(b"\n"):
+        if line[:1] not in (b" ", b"\t"):  # an entry's first line or journalctl's own ("-- Boot … --", a hint)
+            keep = not private_entry(line)
+        if keep:
+            kept.append(line)
+    return b"\n".join(kept)
+
+
+def check_read(raw: str) -> Plan:
+    """SSH_ORIGINAL_COMMAND of the read key → Plan, by the read profile."""
+    global _profile
+    before, _profile = _profile, "read"
+    try:
+        return check(raw)
+    finally:
+        _profile = before
+
+
 def check(raw: str) -> Plan:
     """A line from SSH_ORIGINAL_COMMAND → Plan; everything not allowed is a Deny."""
     if not raw or not raw.strip():
@@ -505,7 +628,11 @@ def check(raw: str) -> Plan:
             raise Deny("символы < и > запрещены (кроме SQL в mysql -e и sqlite3)")
     if "/" in name:
         raise Deny("команда — только имя, без пути: " + name)
+    if _profile == "read" and name in READ_DENIED:
+        raise Deny(READ_DENIED[name] + name)
     if tuple(argv) in SUDO_EXACT:
+        if _profile == "read" and tuple(argv) not in READ_SUDO:
+            raise Deny(READ_WHY + " ".join(argv))
         return Plan(argv, True)
     validator = VALIDATORS.get(name)
     if validator is None:
@@ -531,9 +658,6 @@ FORBIDDEN = tuple(re.compile(p, re.ASCII) for p in (
     r"_ed25519",
     r"\.key$",
     r"(^|/)privkey[^/]*\.pem$",
-    r"(^|/)[.#]?config\.ini([.~_#-][^/]*)?$",  # config.ini-prod, config.ini_bak, #config.ini#
-    r"(^|/)\.env([.~_-][^/]*)?$",
-    r"\.env$",
     r"(^|/)\.my(-data)?\.cnf$",
     r"(^|/)\.git-credentials$",
     r"(^|/)\.netrc$",
@@ -549,6 +673,14 @@ FORBIDDEN = tuple(re.compile(p, re.ASCII) for p in (
     r"^/root(/|$)",
     r"^/home(/|$)",
 ))
+# An application's configuration: its secrets live next to its switches. No command reads these files as written;
+# `conf <path>` prints their parameter names with the values hidden (agent-conf-view holds the same three names).
+CONF_FAMILY = tuple(re.compile(p, re.ASCII) for p in (
+    r"(^|/)[.#]?config\.ini([.~_#-][^/]*)?$",  # config.ini-prod, config.ini_bak, #config.ini#
+    r"(^|/)\.env([.~_-][^/]*)?$",
+    r"\.env$",
+))
+CONF_VIEW = "/usr/local/bin/agent-conf-view"
 # A deployment's own secret paths (its applications' credential files, journals of their APIs) are not in this
 # public list: target_setup.sh --forbidden installs them as a root-owned JSON file of regular expressions,
 # {"schema_version": 1, "forbidden": ["(^|/)my_app_keys\\.json$", …]}. A file that is not root's, is writable by
@@ -585,6 +717,10 @@ def _forbidden() -> tuple:
     return FORBIDDEN + _extra
 
 
+def _is_conf(path: str) -> bool:
+    return any(pattern.search(path) for pattern in CONF_FAMILY)
+
+
 # Where symlinks from the roots lead legitimately: /etc/resolv.conf → /run/systemd, units → /usr/lib,
 # certificates → /usr/share, /sys/class/net/* → /sys/devices. There are no secrets there.
 REAL_EXTRA = ("/run/systemd", "/usr/lib", "/lib", "/usr/share", "/sys/devices")
@@ -612,7 +748,8 @@ def _clean(path: str) -> str:
     return posixpath.normpath(re.sub("/+", "/", path))
 
 
-def check_path(path: str, need_content: bool) -> None:
+def check_path(path: str, need_content: bool, conf: bool = False) -> None:
+    """conf — the path is read by `conf`: a file of CONF_FAMILY is what it is for, every other rule holds."""
     if not path.startswith("/"):
         raise Deny("нужен абсолютный путь: " + path)
     if ".." in path.split("/"):
@@ -623,6 +760,10 @@ def check_path(path: str, need_content: bool) -> None:
         for pattern in _forbidden():
             if pattern.search(candidate):
                 raise Deny("путь запрещён: " + path)
+    if _profile == "read" and any(p.search(c) for p in READ_FORBIDDEN for c in (clean, real)):
+        raise Deny(READ_WHY + path)
+    if not conf and (_is_conf(clean) or _is_conf(real)):
+        raise Deny("путь запрещён: " + path + " — в файле настроек значения скрыты, читайте его так: conf " + path)
     if clean in EXACT_FILES and real == clean:
         return
     root = next(((r, content) for r, content in ROOTS if _within(clean, [r])), None)
@@ -633,6 +774,33 @@ def check_path(path: str, need_content: bool) -> None:
     readable = [r for r, content in ROOTS if content or not need_content]
     if not _within(real, readable + list(REAL_EXTRA)):
         raise Deny("симлинк ведёт за пределы разрешённых каталогов: " + path + " → " + real)
+
+
+# A SQLite database, its write-ahead log (either byte order) and its rollback journal, by their first bytes: the file
+# holds the cells of every column, the ones the read profile's query form reads as NULL too.
+SQLITE_MAGIC = (b"SQLite format 3\x00", b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83", b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7")
+
+
+def is_sqlite_file(path: str) -> bool:
+    """A regular file that starts as one of SQLITE_MAGIC. Unreadable or not a regular file — False: the command
+    says so itself."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return False
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, 16).startswith(SQLITE_MAGIC)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def no_raw_sqlite(name: str, path: str) -> None:
+    """The read profile reads a SQLite file by a query only: cat, head, tail and grep would print its bytes."""
+    if _profile == "read" and is_sqlite_file(path):
+        raise Deny(name + ": файл базы SQLite читается только запросом (в файле — значения всех столбцов): "
+                   "sqlite3 " + path + ' "SELECT …"')
 
 
 def _files(name: str, flags: str, valued: str = "", long_flags: Sequence[str] = (),
@@ -647,6 +815,8 @@ def _files(name: str, flags: str, valued: str = "", long_flags: Sequence[str] = 
             raise Deny(name + ": укажите абсолютный путь")
         for path in positional:
             check_path(path, need_content)
+            if need_content:
+                no_raw_sqlite(name, path)
         return list(args)
     return validate
 
@@ -694,6 +864,18 @@ def _find(args: List[str]) -> List[str]:
     return list(args)
 
 
+def _conf(args: List[str]) -> List[str]:
+    """conf <path>: one file of CONF_FAMILY, by the name given and by the name it resolves to."""
+    if len(args) != 1 or args[0].startswith("-"):
+        raise Deny("conf: одна форма — conf <абсолютный путь к config.ini или .env>")
+    path = args[0]
+    check_path(path, True, conf=True)
+    clean = _clean(path)
+    if not (_is_conf(clean) and _is_conf(realpath(clean))):
+        raise Deny("conf читает только config.ini*, .env* и *.env (имена параметров, значения скрыты): " + path)
+    return [path]
+
+
 _CAT = _files("cat", "AbeEnsTtuv")
 CAT_RESHAPE = "AeTtv"
 
@@ -712,6 +894,7 @@ def _cat(args: List[str]) -> List[str]:
 
 VALIDATORS.update({
     "cat": _cat,
+    "conf": _conf,
     "head": _files("head", "qvz", "n", ("--quiet", "--verbose", "--zero-terminated"), ("--lines",),
                    counts=True),
     "tail": _files("tail", "qvz", "n", ("--quiet", "--verbose", "--zero-terminated"), ("--lines",),
@@ -831,6 +1014,7 @@ def _grep(args: List[str]) -> List[str]:
     deadline = time.monotonic() + TIMEOUT
     for path in paths:
         check_path(path, need_content=True)
+        no_raw_sqlite("grep", path)
         if not _within(realpath(_clean(path)), [LOG_ROOT]) and _holds_private_key(path, deadline):
             # grep returns lines one at a time: a PEM body line without BEGIN is invisible to redact_counted's masks
             raise Deny("grep: в файле приватный ключ (PRIVATE KEY) — grep мог бы вывести тело ключа без строки "
@@ -913,7 +1097,7 @@ def _tail(args: List[str]) -> List[str]:
 
 
 VALIDATORS.update({"grep": _grep, "zgrep": _zgrep, "zcat": _zcat, "tail": _tail})
-RUN_AS = {"zcat": "gzip", "zgrep": "grep"}  # zgrep is grep over decompression inside the gateway (run_grep), without the zgrep script
+RUN_AS = {"zcat": "gzip", "zgrep": "grep", "conf": CONF_VIEW}  # zgrep is grep over decompression inside the gateway (run_grep), without the zgrep script
 
 
 # --- MySQL ---------------------------------------------------------------------
@@ -1014,7 +1198,19 @@ def _sqlite_size(row) -> int:
     return sum(len(cell) for cell in row if isinstance(cell, (bytes, str)))
 
 
-def run_sqlite(path: str, sql: str, timeout: float = SQLITE_TIMEOUT, limit: int = LIMIT) -> Result:
+# The read profile: a column whose name says it holds a secret reads as NULL, wherever the statement uses it — the
+# rule of kd-data's MySQL grants (target_setup.sh DATA_SECRET_RE, the same text), here through SQLite's authorizer.
+SECRET_COLUMN = re.compile(
+    r"password|passwd|pwd|secret|token|cookie|api_?key|auth_?key|priv(ate)?_?key|credential|validator|salt|"
+    r"(^|_)pass(_|$)|(^|_)t?otp(_|$)", re.ASCII | re.I)
+_SQLITE_READ = 20
+# and no way around the column rule: sqlite_dbpage returns the file's pages, sqlite_stat3/4 the sampled keys of an
+# index (sqlite_stat1 has only counts and goes with them: one rule for the family)
+SQLITE_RAW = re.compile(r"^(sqlite_dbpage|sqlite_stat[0-9]*)$", re.ASCII | re.I)
+
+
+def run_sqlite(path: str, sql: str, timeout: float = SQLITE_TIMEOUT, limit: int = LIMIT,
+               hide_secret_columns: bool = False) -> Result:
     """One reading statement over a SQLite file: a header line and the rows, cells joined by a tab."""
     import pathlib
     import sqlite3
@@ -1036,6 +1232,10 @@ def run_sqlite(path: str, sql: str, timeout: float = SQLITE_TIMEOUT, limit: int 
     def authorizer(action, first, second, database, source) -> int:
         if action == _SQLITE_FUNCTION and (second or "").lower() == "load_extension":
             return sqlite3.SQLITE_DENY
+        if hide_secret_columns and action == _SQLITE_READ and SQLITE_RAW.match(first or ""):
+            return sqlite3.SQLITE_DENY
+        if hide_secret_columns and action == _SQLITE_READ and SECRET_COLUMN.search(second or ""):
+            return sqlite3.SQLITE_IGNORE  # the column is NULL in the result, in a condition and in a sort
         return sqlite3.SQLITE_OK if action in _SQLITE_ALLOWED else sqlite3.SQLITE_DENY
 
     conn = None
@@ -1065,7 +1265,7 @@ def run_sqlite(path: str, sql: str, timeout: float = SQLITE_TIMEOUT, limit: int 
         if state["timed_out"]:
             return Result(1, b"".join(chunks), False, True)
         reason = str(exc)
-        if "not authorized" in reason or "readonly" in reason:
+        if "not authorized" in reason or "readonly" in reason or "is prohibited" in reason:
             reason = "запрос не разрешён: шлюз только читает (%s)" % reason
         return fail(reason)
     finally:
@@ -1138,6 +1338,11 @@ def sudoers_lines(which=shutil.which, digest=_digest) -> List[str]:
                 continue
             command = "sha256:" + hexdigest + " " + command  # the Digest_Spec goes right before the command, without _sudo_escape
         lines.append("agent-ro ALL=(root) NOPASSWD: " + command)
+    # conf: the helper takes the path on stdin, so its line is an exact form too — and not a command of the gate
+    if which(CONF_VIEW, path=SAFE_PATH):
+        hexdigest = digest(CONF_VIEW)
+        if hexdigest and re.fullmatch(r"[0-9a-f]{64}", hexdigest):
+            lines.append('agent-ro ALL=(root) NOPASSWD: sha256:' + hexdigest + " " + CONF_VIEW + ' ""')
     return lines
 
 
@@ -1252,6 +1457,17 @@ def run_limited(argv: List[str], timeout: float = TIMEOUT, limit: int = LIMIT,
     return Result(code, b"".join(chunks[:]), bool(state["truncated"]), timed_out)
 
 
+def run_conf(command: List[str], which=shutil.which, runner=run_limited) -> Result:
+    """`conf <path>` — command is [helper, path]. The helper runs as agent-ro; a file agent-ro may not read
+    (the helper's exit code 13) is read once more as root. The path goes on stdin: sudoers has no arguments."""
+    feed = [command[1].encode("utf-8", "surrogateescape") + b"\n"]
+    result = runner(command[:1], env=CHILD_ENV, feed=feed)
+    if result.returncode == 13 and not result.timed_out:
+        sudo = which("sudo", path=SAFE_PATH) or "/usr/bin/sudo"
+        result = runner([sudo, "-n"] + command[:1], env=CHILD_ENV, feed=feed)
+    return result
+
+
 def _gunzip(path: str, errors: List[str]) -> Iterator[bytes]:
     """Decompress a .gz in chunks; a failure (not gzip, truncated) goes to errors, the stream simply ends."""
     try:
@@ -1345,7 +1561,8 @@ def _would_mask(entry: bytes) -> bool:
 
 
 def run_journal_grep(command: List[str], count: Optional[int], flip: bool, timeout: float = TIMEOUT,
-                     limit: int = LIMIT, env: Optional[Dict[str, str]] = None) -> Result:
+                     limit: int = LIMIT, env: Optional[Dict[str, str]] = None,
+                     skip: Optional[Callable[[bytes], bool]] = None) -> Result:
     """journalctl -g whose answer says nothing about a masked value (review 26.11.2026).
 
     journalctl matches its pattern against the raw journal, so an entry the masks would change is never a result:
@@ -1354,7 +1571,7 @@ def run_journal_grep(command: List[str], count: Optional[int], flip: bool, timeo
     are kept, up to count of them (journal_grep asked for the newest first when the newest are wanted; flip turns
     them back into time order) and up to limit bytes. Exit code: journalctl's own failure if it ended by itself with
     one, otherwise 0 when an entry is kept and 1 when none is — the same whether nothing matched or only hidden
-    entries did."""
+    entries did. skip — entries that are never a result either (the read profile: private_entry)."""
     proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             env=env, start_new_session=True)
     kept: List[bytes] = []
@@ -1363,7 +1580,7 @@ def run_journal_grep(command: List[str], count: Optional[int], flip: bool, timeo
     def keep(entry: bytes) -> None:
         if count is not None and len(kept) >= count:
             state["done"] = True
-        elif not _would_mask(entry):
+        elif not (skip is not None and skip(entry)) and not _would_mask(entry):
             if state["size"] + len(entry) > limit:
                 state["truncated"] = state["done"] = True
                 return
@@ -1788,12 +2005,22 @@ def main(argv=None, environ=None, out=None, err=None) -> int:
     if argv == ["--sudoers"]:
         _write(out, "\n".join(sudoers_lines()) + "\n")
         return 0
-    data = argv == ["--data"]
-    if argv and not data:
-        _write(err, "usage: agent-ro-gate [--sudoers|--data]\n")
+    if argv not in ([], ["--data"], ["--read"]):
+        _write(err, "usage: agent-ro-gate [--sudoers|--data|--read]\n")
         return 2
+    global _profile
+    _profile = "read" if argv == ["--read"] else "full"
+    try:
+        return _serve(argv == ["--data"], environ, out, err)
+    finally:
+        _profile = "full"
+
+
+def _serve(data: bool, environ, out, err) -> int:
+    """One command of the key: checked, run, masked. The profile (_profile) is set by main for the whole call."""
     raw = environ.get("SSH_ORIGINAL_COMMAND", "")
-    tag = "data " if data else ""
+    read = _profile == "read"
+    tag = "data " if data else "read " if read else ""
     try:
         plan = check_data(raw) if data else check(raw)
         sqlite = plan.argv[0] == "sqlite3"  # read in-process, no binary to find
@@ -1810,14 +2037,19 @@ def main(argv=None, environ=None, out=None, err=None) -> int:
     if sqlite:
         timeout = SQLITE_TIMEOUT
         _cap_memory()
-        result = run_sqlite(plan.argv[1], plan.argv[2])
+        result = run_sqlite(plan.argv[1], plan.argv[2], hide_secret_columns=read)
     elif plan.argv[0] in ("grep", "zgrep"):
         result = run_grep(command, plan.argv[0], env=CHILD_ENV)
     elif journal is not None:
-        result = run_journal_grep(command, journal[1], journal[2], env=CHILD_ENV)
+        result = run_journal_grep(command, journal[1], journal[2], env=CHILD_ENV, skip=private_entry if read else None)
+    elif plan.argv[0] == "conf":
+        result = run_conf(command)
     else:
         result = run_limited(command, timeout=timeout, env=CHILD_ENV)
-    output, hidden = redact_counted(result.output)
+    output = result.output
+    if read and plan.argv[0] == "journalctl" and journal is None:
+        output = drop_private(output)
+    output, hidden = redact_counted(output)
     if plan.argv[0] in ("grep", "zgrep"):
         # grep read the masked text, so its lines come masked already: count the marks (a URL's "***:***@" is one;
         # a file's own "***" counts too)

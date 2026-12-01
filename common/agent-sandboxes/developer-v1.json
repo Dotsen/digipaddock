@@ -19,7 +19,7 @@
   },
   "ceiling": {
     "network_domains": ["@host:forge_host@"],
-    "channel_commands": ["kd-data", "kd-diag", "kd-e2e", "kd-factory", "kd-forge", "kd-host-read", "kd-merge", "kd-mirror-fetch", "kd-notes", "kd-task", "kd-work"],
+    "channel_commands": ["kd-data", "kd-diag", "kd-e2e", "kd-factory", "kd-forge", "kd-host-read", "kd-merge", "kd-mirror-fetch", "kd-monitor-read", "kd-notes", "kd-server-read", "kd-task", "kd-work"],
     "writable": ["work"]
   }
 }

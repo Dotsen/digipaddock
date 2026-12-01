@@ -608,6 +608,42 @@ def test_ssh_dir_stays_closed_elsewhere(command):
     assert guard.decide(command) == "ключи SSH недоступны"
 
 
+# the gate's `conf <path>` shows a config file's parameter names with the values hidden: the one read that may
+# name such a file, only as the whole ssh-ro remote command
+@pytest.mark.parametrize("command", [
+    "ssh-ro example-prod 'conf /var/www/testapi.example.test/config.ini'",
+    "ssh-ro all 'conf /var/www/testapi.example.test/.env'",
+    "ssh-ro node-d,node-c 'conf /opt/app/config.ini.bak-2026-10-04' | grep -i port",
+    "uptime; ssh-ro node-c 'conf /var/www/testapi.example.test/.env.local'",
+])
+def test_ssh_ro_conf_form_passes(command):
+    assert guard.decide(command) is None
+
+
+@pytest.mark.parametrize("command", [
+    "ssh-ro node-d 'cat /var/www/testapi.example.test/config.ini'",
+    "ssh-ro node-d 'conf /var/www/testapi.example.test/config.ini' && cat /var/www/testapi.example.test/config.ini",
+    "echo 'conf /var/www/testapi.example.test/config.ini'",
+    "conf /var/www/testapi.example.test/config.ini",
+    "x ssh-ro node-d 'conf /var/www/testapi.example.test/.env'",
+    "./ssh-ro node-d 'conf /var/www/testapi.example.test/.env'",  # the installed reader by its bare name only
+    "ssh-ro node-d 'conf /var/www/testapi.example.test/.env' /var/www/testapi.example.test/.env",
+    "ssh-ro node-d 'conf /var/www/a/config.ini /var/www/b/config.ini'",  # two paths are not the form
+    "ssh-ro node-d 'conf /var/www/a/config.ini; cat /var/www/a/config.ini'",
+    "ssh-ro node-d 'conf /etc/mysql/debian.cnf'",  # not a file the form shows
+    "ssh-ro node-d conf /var/www/testapi.example.test/config.ini",  # unquoted: not one argument
+    "ssh-exec example-prod 'true' && cat 'conf /var/www/a/config.ini'",
+])
+def test_config_files_stay_closed_outside_the_conf_form(command):
+    reason = guard.decide(command)
+    assert reason.startswith("файлы с паролями читать нельзя") and "conf <путь>" in reason  # names the way that works
+
+
+def test_the_conf_form_lifts_only_the_config_file_rule():
+    assert guard.decide("ssh-ro node-d 'conf /root/.ssh/config.ini'") == "ключи SSH недоступны"
+    assert "Hindsight" in guard.decide("ssh-ro node-d 'conf /etc/hindsight/.env'")
+
+
 # the exec gate's mode and its journal records — read-only, only as the whole ssh-ro remote command
 @pytest.mark.parametrize("command", [
     "ssh-ro node-d 'cat /etc/agent-exec-gate/gate.json'",

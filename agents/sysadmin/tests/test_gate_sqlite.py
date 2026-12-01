@@ -163,13 +163,13 @@ def test_a_file_that_is_not_a_database_or_is_missing_names_the_reason(tmp_path):
 
 
 # --- through the gate's main ---------------------------------------------------------------------------------------
-def run_main(monkeypatch, db, sql):
+def run_main(monkeypatch, db, sql, argv=()):
     monkeypatch.setattr(
         gate, "check_path", lambda path, need_content: None
     )  # tmp_path is outside the read roots
     out, err = io.BytesIO(), io.BytesIO()
     command = 'sqlite3 %s "%s"' % (db.as_posix(), sql)
-    code = gate.main([], {"SSH_ORIGINAL_COMMAND": command}, out, err)
+    code = gate.main(list(argv), {"SSH_ORIGINAL_COMMAND": command}, out, err)
     return code, out.getvalue().decode("utf-8"), err.getvalue().decode("utf-8")
 
 
@@ -260,3 +260,96 @@ def test_the_memory_cap_stops_one_huge_value(db):
     assert done.returncode == 1 and done.stdout.decode("utf-8").startswith(
         "sqlite3: "
     ), done.stderr
+
+
+# --- the read profile: a column whose name says it holds a secret reads as NULL ------------------------------------
+SECRETS = ("hunter2", "qwerty9", "k-123", "k-456", "999111", "888222")
+
+
+@pytest.fixture
+def users(tmp_path):
+    path = tmp_path / "users.sqlite"
+    conn = sqlite3.connect(str(path))
+    conn.executescript(
+        "CREATE TABLE users (id INTEGER, login TEXT, Password TEXT, api_key TEXT, totp TEXT, passport TEXT);"
+        "INSERT INTO users VALUES (1, 'ann', 'hunter2', 'k-123', '999111', 'P1');"
+        "INSERT INTO users VALUES (2, 'bob', 'qwerty9', 'k-456', '888222', 'P2');"
+        "CREATE VIEW logins AS SELECT login, Password AS word FROM users;"
+    )
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM users",
+        "SELECT Password FROM users",
+        "SELECT password AS p, api_key AS k, totp AS t FROM users",
+        "SELECT (SELECT u2.password FROM users u2 WHERE u2.id = u.id) FROM users u",
+        "SELECT password || '!', lower(api_key), substr(totp, 1) FROM users",
+        "SELECT group_concat(api_key) FROM users",
+        "WITH x AS (SELECT password AS p FROM users) SELECT p FROM x",
+        "SELECT word FROM logins",
+        "SELECT login FROM users ORDER BY password DESC",
+    ],
+)
+def test_a_secret_column_reads_as_null_in_the_read_profile(users, sql):
+    result = gate.run_sqlite(str(users), sql, hide_secret_columns=True)
+    assert result.returncode == 0, text(result)
+    assert not [secret for secret in SECRETS if secret in text(result)]
+    assert [secret for secret in SECRETS if secret in text(gate.run_sqlite(str(users), sql))] or "ORDER BY" in sql
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "password = 'hunter2'",
+        "password LIKE 'h%'",
+        "substr(api_key, 1, 3) = 'k-1'",
+        "totp > '9'",
+    ],
+)
+def test_a_secret_column_answers_no_question_in_the_read_profile(users, where):
+    """A condition on the column must not tell its value by which rows come back."""
+    sql = "SELECT login FROM users WHERE " + where
+    assert text(gate.run_sqlite(str(users), sql)) == "login\nann\n"
+    assert text(gate.run_sqlite(str(users), sql, hide_secret_columns=True)) == "login\n"
+
+
+def test_the_read_profile_reads_no_raw_pages_and_no_index_samples(users):
+    """sqlite_dbpage returns the file's pages and sqlite_stat4 the sampled keys of an index — both past the
+    column rule; sqlite_stat1 (ANALYZE writes it in every build) stands for the family here."""
+    conn = sqlite3.connect(str(users))
+    conn.executescript("CREATE INDEX by_key ON users (api_key); ANALYZE;")
+    conn.close()
+    assert gate.run_sqlite(str(users), "SELECT * FROM sqlite_stat1").returncode == 0
+    for sql in ("SELECT * FROM sqlite_stat1", "SELECT login FROM users WHERE id IN (SELECT 1 FROM sqlite_stat1)"):
+        result = gate.run_sqlite(str(users), sql, hide_secret_columns=True)
+        assert result.returncode == 1 and "запрос не разрешён" in text(result), sql
+    for table in ("sqlite_dbpage", "SQLITE_DBPAGE", "sqlite_stat4", "sqlite_stat3", "sqlite_stat1"):
+        assert gate.SQLITE_RAW.match(table), table
+    for table in ("sqlite_master", "sqlite_schema", "sqlite_sequence", "users", "dbstat"):
+        assert not gate.SQLITE_RAW.match(table), table
+
+
+def test_the_other_columns_are_intact_in_the_read_profile(users):
+    sql = "SELECT id, login, passport, Password FROM users ORDER BY id"
+    assert text(gate.run_sqlite(str(users), sql, hide_secret_columns=True)) == (
+        "id\tlogin\tpassport\tPassword\n1\tann\tP1\tNULL\n2\tbob\tP2\tNULL\n"
+    )
+
+
+def test_main_hides_secret_columns_for_the_read_key_only(monkeypatch, users):
+    sql = "SELECT login, api_key FROM users ORDER BY id"
+    code, out, _ = run_main(monkeypatch, users, sql, ["--read"])
+    assert (code, out) == (0, "login\tapi_key\nann\tNULL\nbob\tNULL\n")
+    code, out, _ = run_main(monkeypatch, users, sql)
+    assert code == 0 and "k-123" in out
+
+
+def test_the_rule_of_secret_columns_is_the_one_of_the_data_grants():
+    setup = Path(gate.__file__).resolve().parents[1] / "install" / "target_setup.sh"
+    line = next(row for row in setup.read_text(encoding="utf-8").splitlines() if row.startswith("DATA_SECRET_RE="))
+    assert gate.SECRET_COLUMN.pattern == line.split("=", 1)[1].strip("'")

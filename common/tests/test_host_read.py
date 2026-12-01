@@ -68,6 +68,17 @@ def test_catalog_in_the_repository_loads() -> None:
     assert not any(u.startswith(("hindsight", "digipaddock-monitor")) for u in catalog.units)
 
 
+def test_catalog_lists_the_timer_jobs_whose_journals_were_checked() -> None:
+    # KD-9509: two weeks of their output read on a live host — counts, revisions and unit states, no secret
+    catalog = host_read.load_catalog(ROOT / "common/coordination/host-read.json")
+    assert {"digipaddock-deploys.service", "digipaddock-hindsight-status.service", "digipaddock-mirror.service",
+            "digipaddock-vulnscan.service"} <= catalog.units
+    # not listed: no output to check yet (repo-attach); the sysadmin's execution journal keeps the head of what
+    # root's commands printed, unmasked — it stays the sysadmin's
+    assert "digipaddock-repo-attach.service" not in catalog.units
+    assert "/var/log/digipaddock" not in catalog.roots
+
+
 @pytest.mark.parametrize(
     "root",
     ["relative/path", "/var/lib/digipaddock/*", "/var/lib/digipaddock/attention/", "/var/lib/../etc",

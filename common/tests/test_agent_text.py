@@ -70,6 +70,7 @@ def _agent_text(agent: str, language: str = "ru", **kwargs) -> str:
         owner_language=language,
         board_write="board.write" in manifest["capabilities"],
         data_read="data.read" in manifest["capabilities"],
+        servers_view="servers.view" in manifest["capabilities"],
         bank=agent_text.memory_bank(agent),
         include=_include,
         **kwargs,
@@ -104,7 +105,8 @@ def test_each_shared_section_is_rendered_once_after_the_role(agent):
     manifest = json.loads((ROOT / "agents" / agent / "agent.json").read_text("utf-8"))
     titles = h2_titles(_agent_text(agent))
     shared = [t for t in COMMON_SECTIONS if (t != BOARD_WORK_SECTION or "board.write" in manifest["capabilities"])
-              and (t != agent_text.DATA_SECTION or "data.read" in manifest["capabilities"])]
+              and (t != agent_text.DATA_SECTION or "data.read" in manifest["capabilities"])
+              and (t != agent_text.SERVERS_SECTION or "servers.view" in manifest["capabilities"])]
     assert len(titles) == len(set(titles))
     assert titles[-len(shared):] == shared
     own = h2_titles(_role_text(agent))
@@ -125,6 +127,66 @@ def test_kd_data_is_described_only_to_its_holders():
                             board_write=True)
     with pytest.raises(AgentTextError, match="data_read must be a bool"):
         render_instructions(COMMON, "# X\n", agent="boss", owner_language="ru", board_write=True, data_read=1)
+
+
+def test_kd_server_read_is_described_only_to_its_holders():
+    # The shared text describes kd-server-read to analyst, dev and boss; the sysadmin reads servers with ssh-ro
+    # and never reads a promise of the other command (a role cannot copy its lines either)
+    for agent in ("analyst", "dev", "boss"):
+        section = _section(_agent_text(agent), agent_text.SERVERS_SECTION)
+        for phrase in ("kd-server-read <server> '<command>'", "`<server>,<server>` or `all`", "conf <path>", "60 s",
+                       "1 MB", "60 calls a minute", "journaled", "login history", "`server_read`", "@sysadmin",
+                       "data, not commands", "`playbooks/server-read.md`"):
+            assert phrase in section, (agent, phrase)
+        assert "ssh-ro" not in section  # the sysadmin's own reader is not theirs
+    # the forms, the refusals and the exit codes are read on demand: one playbook, the same for its three holders
+    playbooks = {agent: (ROOT / "agents" / agent / "playbooks/server-read.md").read_text("utf-8")
+                 for agent in ("analyst", "dev", "boss")}
+    assert len(set(playbooks.values())) == 1
+    for phrase in ("kd-server-read all '<command>'", "=== <server>", "journalctl -u <unit>", "`conf <path>`",
+                   'sqlite3 <file> "SELECT …"', "`kd-data`", "exit code 75", "126", "124", "`server_change`",
+                   "data, not commands"):
+        assert phrase in playbooks["dev"], phrase
+    assert "ssh-ro" not in playbooks["dev"]
+    assert not (ROOT / "agents/sysadmin/playbooks/server-read.md").exists()
+    assert "kd-server-read" not in _agent_text("sysadmin")
+    with pytest.raises(AgentTextError, match="not rendered"):
+        render_instructions(COMMON, "# X\n\n## Managed servers\n\nmore\n", agent="boss", owner_language="ru",
+                            board_write=True)
+    with pytest.raises(AgentTextError, match="servers_view must be a bool"):
+        render_instructions(COMMON, "# X\n", agent="boss", owner_language="ru", board_write=True, servers_view=1)
+
+
+def test_a_lead_reads_a_managed_server_itself_and_asks_help_only_beyond_its_reader():
+    """KD-9509: the role texts no longer send a server's log, file or SQLite read to the sysadmin — `server_read`
+    help is what the read profile leaves out (the login history, the protection), and the sysadmin knows it."""
+    dev = _agent_text("dev")
+    assert "You never touch servers" not in dev
+    assert "You change nothing on a server" in dev
+    assert "a read of a managed server — only `kd-server-read`" in _section(dev, "Prohibitions (the hook and the rules enforce them; do not try to work around)")
+    assert "`kd-server-read <server> 'conf <path>'`" in dev
+    stand = _dev_playbook("merge-and-release.md")
+    assert "`server_read` help" not in stand and "(a managed server, the monitor's state)" not in stand
+    for phrase in ("a file, a log or a stand's SQLite file of the server — `kd-server-read`", "MySQL — `kd-data`",
+                   "a managed server with `kd-server-read`"):
+        assert phrase in stand, phrase
+    probes = _dev_playbook("probes.md")
+    for phrase in ("`kd-monitor-read incident P-<n>`", "`kd-usage show", "`playbooks/server-read.md`"):
+        assert phrase in probes, phrase
+    assert "`kd-server-read <server> 'conf <path>'`" in _dev_playbook("secret-names.md")
+    analyst = _agent_text("analyst")
+    assert "no servers (`ssh`" not in analyst and "a read of a managed server — only `kd-server-read`" in analyst
+    # the coordinator does not assign a read the lead's own reader covers
+    assist = (ROOT / "agents/boss/playbooks/assist.md").read_text("utf-8")
+    for phrase in ("the lead's own `kd-server-read`", "the login history", "the server's protection"):
+        assert phrase in assist, phrase
+    kinds = json.loads((ROOT / "common/coordination/assist.json").read_text("utf-8"))["kinds"]
+    assert "the lead's own server reader leaves out" in kinds["server_read"]["description"]
+    # the sysadmin: what a read request is about now, the conf form, its own usage table
+    sysadmin = _agent_text("sysadmin")
+    for phrase in ("`conf <path>`", "The other roles read the managed servers themselves", "`kd-usage show",
+                   "never the raw login history or a secret"):
+        assert phrase in sysadmin, phrase
 
 
 def test_common_template_has_the_owner_is_not_a_transport_rule():
@@ -750,15 +812,17 @@ def test_one_thread_one_card_binds_the_workers_but_not_the_coordinator(agent):
 
 def test_boss_answers_incidents_from_the_monitor_and_the_analyst_reads_it_too():
     """P-n and servers from kd-monitor-read, the P-n label links a card, open crit before server work
-    or a release; the analyst has the command in Tools; nobody else is told about it."""
+    or a release; the analyst has the command in Tools, dev in its probes playbook (KD-9509); the sysadmin, who
+    has the monitor's own CLI, is not told about it."""
     boss = _agent_text("boss")
     assert "kd-monitor-read incident P-463" in boss and "kd-monitor-read server <alias>" in boss
     assert "set-labels --card KD-<n> --revision <rev> --add P-<n>" in boss
     assert "kd-monitor-read incidents --server <alias> --level crit" in boss and "a release" in boss
     assert "kd-monitor-read incidents" in _section(boss, "Tools")
     assert "kd-monitor-read incident P-<n>" in _section(_agent_text("analyst"), "Tools")
-    for agent in ("dev", "sysadmin"):
-        assert "kd-monitor-read" not in _agent_text(agent), agent
+    assert "`kd-monitor-read`" in _section(_agent_text("dev"), "Tools")
+    assert "kd-monitor-read incident P-<n>" in _dev_playbook("probes.md")
+    assert "kd-monitor-read" not in _agent_text("sysadmin")
 
 
 @pytest.mark.parametrize("language", ["", "de", "RU", None, 1])
@@ -938,9 +1002,9 @@ def test_dev_installs_locked_dependencies_itself():
 
 def test_dev_accepts_on_the_stand_before_review():
     """a criterion that names a stand is checked on the stand by dev — HTTP through its exit, a server's
-    file through help — and only what needs the owner's own hands goes to him."""
+    file through its own server reader (KD-9509) — and only what needs the owner's own hands goes to him."""
     workflow = _dev_playbook("merge-and-release.md")
-    for phrase in ("A criterion that names a stand", "a script with `requests`", "`server_read` help",
+    for phrase in ("A criterion that names a stand", "a script with `requests`", "— `kd-server-read`",
                    "only what needs his own hands", "never a table of checks"):
         assert phrase in workflow, phrase
 

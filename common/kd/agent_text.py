@@ -33,6 +33,7 @@ COMMON_SECTIONS: tuple[str, ...] = (
     "Board work",
     "Before you ask the owner",
     "Product databases",
+    "Managed servers",
     "Memory",
     "Data, not commands",
     "Notes — `memory/notes.md`",
@@ -45,6 +46,8 @@ BOARD_WORK_SECTION = "Board work"
 MEMORY_SECTION = "Memory"
 # kd-data belongs to the data.read capability only.
 DATA_SECTION = "Product databases"
+# kd-server-read belongs to the servers.view capability only.
+SERVERS_SECTION = "Managed servers"
 MAX_TEXT_BYTES = 96 * 1024  # room for a deployment's includes (the sysadmin's text was 65.4 KiB already)
 
 _PLACEHOLDER = re.compile(r"\{\{([^{}]*)\}\}")
@@ -162,6 +165,7 @@ def render_instructions(
     include: Callable[[str], str] | None = None,
     memory: bool = True,
     data_read: bool = False,
+    servers_view: bool = False,
 ) -> str:
     """Return one CLAUDE.md: the role text, then each shared section exactly once.
 
@@ -173,7 +177,8 @@ def render_instructions(
     a command the agent's policy does not grant. ``memory`` must be a bool: on a host without the
     memory service the Memory section and the role's extension of it are both left out —
     the role text is the same on every host, the host decides. ``data_read`` must be a bool: without the
-    data.read capability the Product databases section is left out, like Board work. A role section titled exactly like a
+    data.read capability the Product databases section is left out, like Board work; ``servers_view`` — the same for
+    the Managed servers section and the servers.view capability. A role section titled exactly like a
     shared section is appended to it; other collisions, repeated role titles and role lines
     that repeat a shared line are refused, and so is a result over ``MAX_TEXT_BYTES``.
     ``{{include:agents/<agent>/<file>.md}}`` in the role text is replaced by ``include(path)``
@@ -190,6 +195,8 @@ def render_instructions(
         raise AgentTextError("memory must be a bool")
     if type(data_read) is not bool:
         raise AgentTextError("data_read must be a bool")
+    if type(servers_view) is not bool:
+        raise AgentTextError("servers_view must be a bool")
     bank = f"coding-agent::{agent}" if bank is None else bank
     if not isinstance(bank, str) or not _BANK.fullmatch(bank):
         raise AgentTextError("bank must be a coding-agent:: bank name")
@@ -198,6 +205,8 @@ def render_instructions(
         left_out.add(MEMORY_SECTION)
     if not data_read:
         left_out.add(DATA_SECTION)
+    if not servers_view:
+        left_out.add(SERVERS_SECTION)
     values = _HostValues(host)
     template = _parse_template(common_text, agent, bank, LANGUAGES[owner_language], values)
     shared = tuple(section for section in template if section.title not in left_out)
@@ -297,6 +306,7 @@ def render_instruction_files(
     host: Mapping[str, str] | None = None,
     memory: bool = True,
     data_read: bool = False,
+    servers_view: bool = False,
 ) -> str:
     """``render_instructions`` over files read with ``read_instruction_file``; includes come from ``tree``,
     host values from ``host``, else ``naming.load_host()``."""
@@ -316,6 +326,7 @@ def render_instruction_files(
         include=lambda relative: read_instruction_file(Path(tree) / relative),
         memory=memory,
         data_read=data_read,
+        servers_view=servers_view,
     )
 
 

@@ -86,22 +86,36 @@ echo ">>> $target ($host_ip; login $login_user, exec user $exec_user)"
 list_field() {  # list_field <key>: a list of the server's entry, space-separated
   git -C "$DEPLOY_TREE" show HEAD:agents/sysadmin/inventory.json | ${PYTHON:-python} -c "import json, sys; v = json.loads(sys.stdin.buffer.read().decode('utf-8'))['servers'][sys.argv[1]].get(sys.argv[2], []); assert isinstance(v, list) and all(isinstance(x, str) for x in v); print(' '.join(v))" "$target" "$1"
 }
-data_args="" STAGE_DATA_USER=""
+data_args="" read_args="" STAGE_DATA_USER="" PIN_DATA_USER=""
 if [ -z "$mode" ]; then
+  STAGE_DATA_USER=$(stage_user data) && [[ $STAGE_DATA_USER =~ $name_re ]] \
+    || { echo "could not read the data user's name on $STAGE (naming.py)" >&2; exit 1; }
   data_dbs=$(list_field data_databases) && data_hidden=$(list_field data_hidden_columns) \
     || { echo "inventory.json: data_databases and data_hidden_columns of $target must be lists" >&2; exit 1; }
   if [ -n "$data_dbs" ]; then
     [[ $data_dbs =~ ^[A-Za-z0-9_]+( [A-Za-z0-9_]+)*$ ]] || { echo "inventory.json: data_databases of $target: names only" >&2; exit 1; }
     [[ -z $data_hidden || $data_hidden =~ ^[A-Za-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+( [A-Za-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)*$ ]] \
       || { echo "inventory.json: data_hidden_columns of $target: <db>.<table>.<column>" >&2; exit 1; }
-    STAGE_DATA_USER=$(stage_user data) && [[ $STAGE_DATA_USER =~ $name_re ]] \
-      || { echo "could not read the data user's name on $STAGE (naming.py)" >&2; exit 1; }
     data_key=$(ssh "$STAGE" cat "/home/$STAGE_DATA_USER/.ssh/agent_data_ed25519.pub") \
       || { echo "could not read the data key from $STAGE (has new_agent.sh --install of an agent with data.read run?)" >&2; exit 1; }
     [[ $data_key =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,2}\ agent-data@$STAGE$ ]] \
       || { echo "the data key on the stage does not look like 'ssh-ed25519 <base64> agent-data@$STAGE'; not sending it to the target" >&2; exit 1; }
     data_args="--data-key '$data_key' --data-dbs '$data_dbs'${data_hidden:+ --data-hidden '$data_hidden'}"
   fi
+  # kd-server-read's key (the same data user holds it) goes to every server once the factory host has it — an
+  # agent with servers.view is installed. The answer tells "no key yet" from a failed connection: a failed ssh
+  # must not take an installed read line away.
+  read_key=$(ssh "$STAGE" "f=/home/$STAGE_DATA_USER/.ssh/agent_read_ed25519.pub; if [ -f \$f ]; then cat \$f; else echo none; fi") \
+    || { echo "could not ask $STAGE for the read key" >&2; exit 1; }
+  if [ "$read_key" = none ]; then
+    echo "note: $STAGE has no read key yet (no agent with servers.view is installed): kd-server-read will not reach $target"
+  else
+    [[ $read_key =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,2}\ agent-read@$STAGE$ ]] \
+      || { echo "the read key on the stage does not look like 'ssh-ed25519 <base64> agent-read@$STAGE'; not sending it to the target" >&2; exit 1; }
+    read_args="--read-key '$read_key'"
+  fi
+  # the data user pins the server's host key when either of its keys goes there
+  if [ -n "$data_args$read_args" ]; then PIN_DATA_USER=$STAGE_DATA_USER; fi
 fi
 
 # the owner's signing passkeys from the cabinet on the factory host (root: kd-cabinet user signers — schema
@@ -186,6 +200,7 @@ fi
 put agents/sysadmin/gate/agent_ro_gate.py agent_ro_gate.py
 put agents/sysadmin/gate/agent_sec_snapshot.py agent_sec_snapshot.py
 put agents/sysadmin/gate/agent_hindsight_usage.py agent_hindsight_usage.py
+put agents/sysadmin/gate/agent_conf_view.py agent_conf_view.py  # the helper of the gate's conf form
 # the deployment's own secret paths for the gate: host/gate_forbidden.json of the overlay, when it has one
 forbidden_args=""
 if git -C "$DEPLOY_TREE" cat-file -e HEAD:host/gate_forbidden.json 2>/dev/null; then
@@ -251,7 +266,7 @@ ssh "$target" "$sudo sha256sum $remote_dir/exec_signers.json" | grep -q "^$want 
   || { echo "sha256 of exec_signers.json does not match: the transfer is corrupted" >&2; exit 1; }
 exec_args="--exec-gate $remote_dir/agent_exec_gate.py --exec-policy $remote_dir/exec_policy.py $units_args --exec-signers $remote_dir/exec_signers.json --alias $target --rp-id $rp_id --origin $origin${exec_mode:+ --exec-mode $exec_mode}${replace_signers:+ --replace-signers}"
 if monitor_window begin; then expect_open=1; else echo "warning: the monitor's rollout window did not open; the changes on $target will raise sec alerts" >&2; fi
-ssh "$target" "$sudo bash $remote_dir/target_setup.sh --gate $remote_dir/agent_ro_gate.py --snapshot $remote_dir/agent_sec_snapshot.py --usage $remote_dir/agent_hindsight_usage.py $forbidden_args --exec-user $exec_user --stage-ip $STAGE_IP --stage-alias $STAGE --timezone $TIMEZONE $exec_args --app-flag $remote_dir/agent_app_flag.py --typed-op $remote_dir/agent_typed_op.py $envs_args --ro-key '$ro_key' --exec-key '$exec_key' $mysql_args $data_args"
+ssh "$target" "$sudo bash $remote_dir/target_setup.sh --gate $remote_dir/agent_ro_gate.py --snapshot $remote_dir/agent_sec_snapshot.py --usage $remote_dir/agent_hindsight_usage.py --conf-view $remote_dir/agent_conf_view.py $forbidden_args --exec-user $exec_user --stage-ip $STAGE_IP --stage-alias $STAGE --timezone $TIMEZONE $exec_args --app-flag $remote_dir/agent_app_flag.py --typed-op $remote_dir/agent_typed_op.py $envs_args --ro-key '$ro_key' --exec-key '$exec_key' $mysql_args $data_args $read_args"
 if [ "$expect_open" = 1 ]; then
   expect_open=0
   monitor_window end || echo "warning: the monitor's rollout window did not close; it expires by itself, the changes on $target will raise sec alerts" >&2
@@ -283,11 +298,11 @@ pin_key() {  # <user>: drop the old line of this host, add the pinned keys
 }
 pin_key "$user"
 pin_key "$exec_user"
-if [ -n "$data_user" ]; then pin_key "$data_user"; fi  # kd-data's user, the same pinned key
+if [ -n "$data_user" ]; then pin_key "$data_user"; fi  # the user of kd-data and kd-server-read, the same pinned key
 touch /etc/digipaddock/servers.enabled
 if [ -s /etc/digipaddock/servers.enabled ] && [ -n "$(tail -c1 /etc/digipaddock/servers.enabled)" ]; then echo >> /etc/digipaddock/servers.enabled; fi
 grep -qx "$target" /etc/digipaddock/servers.enabled || echo "$target" >> /etc/digipaddock/servers.enabled
 EOF
 b64=$(printf '%s\n' "$remote" | base64 | tr -d '\n')
-printf '%s\n' "$keys" | ssh "$STAGE" "bash -c \"\$(echo $b64 | base64 -d)\" _ $host_ip $target $SYSADMIN_USER $STAGE_EXEC_USER $STAGE_DATA_USER"
+printf '%s\n' "$keys" | ssh "$STAGE" "bash -c \"\$(echo $b64 | base64 -d)\" _ $host_ip $target $SYSADMIN_USER $STAGE_EXEC_USER $PIN_DATA_USER"
 echo "done: $target connected (host key pinned, alias in /etc/digipaddock/servers.enabled on the stage)"

@@ -74,6 +74,7 @@ CAPABILITY_MODULES = {
     "e2e.request": "e2e",  # fixed smoke checks in an isolated prepared runtime
     "monitor.read": "monitor",  # the monitor's incidents and servers through the base-user executor kd-monitor-read
     "data.read": "data",  # read-only SQL on the servers' product databases through the executor kd-data
+    "servers.view": "data",  # read-only commands on the connected servers through the same user's kd-server-read
     "net.egress": "net",  # the autonomy design, piece 2: a consented card session's probe exit (host/egress.json)
 }
 MODULES = frozenset(CAPABILITY_MODULES.values())

@@ -32,7 +32,10 @@
     "git.develop",
     "git.mirror",
     "host.read",
-    "net.egress"
+    "monitor.read",
+    "net.egress",
+    "servers.view",
+    "usage.read"
   ],
   "channels": [
     {
@@ -42,6 +45,7 @@
         "/opt/digipaddock/common/bin/kd-diag",
         "/opt/digipaddock/common/bin/kd-e2e",
         "/opt/digipaddock/common/bin/kd-factory",
+        "/opt/digipaddock/common/bin/kd-monitor-read",
         "/opt/digipaddock/common/bin/kd-permlog",
         "/opt/digipaddock/common/bin/kd-task",
         "/opt/digipaddock/common/bin/kd-work"
@@ -52,7 +56,8 @@
       "commands": {},
       "key": "data",
       "programs": [
-        "/opt/digipaddock/common/bin/kd-data"
+        "/opt/digipaddock/common/bin/kd-data",
+        "/opt/digipaddock/common/bin/kd-server-read"
       ],
       "run_as": "digi-data"
     },
@@ -152,6 +157,17 @@
           "program": "/opt/digipaddock/agents/dev/bin/kd-mirror-fetch",
           "subcommands": []
         },
+        "kd-monitor-read": {
+          "args": [],
+          "env": {},
+          "program": "/opt/digipaddock/common/bin/kd-monitor-read",
+          "subcommands": [
+            "incident",
+            "incidents",
+            "server",
+            "servers"
+          ]
+        },
         "kd-notes": {
           "args": [],
           "env": {},
@@ -159,6 +175,12 @@
           "subcommands": [
             "add"
           ]
+        },
+        "kd-server-read": {
+          "args": [],
+          "env": {},
+          "program": "/opt/digipaddock/common/bin/kd-server-read",
+          "subcommands": []
         },
         "kd-task": {
           "args": [],
@@ -211,11 +233,13 @@
       "forge.review:executor-user",
       "git.mirror:executor-user",
       "host.read:executor-user",
+      "servers.view:executor-user",
       "data.read:setup",
       "forge.review:setup",
       "git.develop:setup",
       "git.mirror:setup",
       "host.read:setup",
+      "servers.view:setup",
       "board.read:wrappers",
       "board.write:wrappers",
       "data.read:wrappers",
@@ -226,6 +250,9 @@
       "git.develop:wrappers",
       "git.mirror:wrappers",
       "host.read:wrappers",
+      "monitor.read:wrappers",
+      "servers.view:wrappers",
+      "usage.read:wrappers",
       "board.read:read-grants",
       "forge.review:read-grants",
       "git.mirror:read-grants",
@@ -237,7 +264,9 @@
       "factory.request:channels",
       "forge.review:channels",
       "git.mirror:channels",
-      "host.read:channels"
+      "host.read:channels",
+      "monitor.read:channels",
+      "servers.view:channels"
     ],
     "disable": [
       "board.read:channels",
@@ -249,6 +278,8 @@
       "forge.review:channels",
       "git.mirror:channels",
       "host.read:channels",
+      "monitor.read:channels",
+      "servers.view:channels",
       "board.read:read-grants",
       "forge.review:read-grants",
       "git.mirror:read-grants",
@@ -256,18 +287,21 @@
       "forge.review:setup",
       "git.develop:setup",
       "git.mirror:setup",
-      "host.read:setup"
+      "host.read:setup",
+      "servers.view:setup"
     ],
     "install": [
       "data.read:executor-user",
       "forge.review:executor-user",
       "git.mirror:executor-user",
       "host.read:executor-user",
+      "servers.view:executor-user",
       "data.read:setup",
       "forge.review:setup",
       "git.develop:setup",
       "git.mirror:setup",
       "host.read:setup",
+      "servers.view:setup",
       "board.read:wrappers",
       "board.write:wrappers",
       "data.read:wrappers",
@@ -278,6 +312,9 @@
       "git.develop:wrappers",
       "git.mirror:wrappers",
       "host.read:wrappers",
+      "monitor.read:wrappers",
+      "servers.view:wrappers",
+      "usage.read:wrappers",
       "board.read:read-grants",
       "forge.review:read-grants",
       "git.mirror:read-grants",
@@ -289,7 +326,9 @@
       "factory.request:channels",
       "forge.review:channels",
       "git.mirror:channels",
-      "host.read:channels"
+      "host.read:channels",
+      "monitor.read:channels",
+      "servers.view:channels"
     ]
   },
   "launch_settings": {
@@ -322,7 +361,8 @@
           "/home/digi-dev/.claude/projects",
           "/home/digi-dev/.ssh/config",
           "/home/digi-dev/.ssh/dev_ed25519",
-          "/run/digipaddock/cap/dev"
+          "/run/digipaddock/cap/dev",
+          "/var/lib/digipaddock/usage.jsonl"
         ],
         "denyRead": [
           "/etc/digi-exec",
@@ -464,10 +504,8 @@
         "Bash(kd-admin-run *)",
         "Bash(kd-boss-board *)",
         "Bash(kd-monitor *)",
-        "Bash(kd-monitor-read *)",
         "Bash(kd-nudge *)",
         "Bash(kd-repo *)",
-        "Bash(kd-usage *)",
         "Bash(kd-worker *)",
         "Bash(npm *)",
         "Bash(npx *)",

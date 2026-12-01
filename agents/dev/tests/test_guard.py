@@ -131,6 +131,42 @@ def test_blocked(command, why):
     assert reason is not None and why.lower() in reason.lower(), (command, reason)
 
 
+# the gate's `conf <path>` shows a config file's parameter names with the values hidden: the one command that may
+# name such a file, only as the whole remote command of kd-server-read
+@pytest.mark.parametrize("command", [
+    "kd-server-read example-prod 'conf /var/www/testapi.example.test/config.ini'",
+    "kd-server-read all 'conf /var/www/testapi.example.test/.env'",
+    "kd-server-read example-prod,example-stage 'conf /opt/app/config.ini.bak-2026-10-04' | grep -i port",
+    "kd-task view KD-12; kd-server-read example-prod 'conf /var/www/testapi.example.test/.env.local'",
+    "kd-server-read example-prod 'tail -n 100 /var/log/nginx/error.log'",
+])
+def test_kd_server_read_and_its_conf_form_pass(command):
+    assert guard.decide(command) is None, command
+
+
+@pytest.mark.parametrize("command", [
+    "kd-server-read example-prod 'cat /var/www/testapi.example.test/config.ini'",
+    "kd-server-read example-prod 'conf /var/www/a/config.ini' && cat /var/www/a/config.ini",
+    "echo 'conf /var/www/a/config.ini'",
+    "x kd-server-read example-prod 'conf /var/www/a/.env'",
+    "kd-server-read example-prod 'conf /var/www/a/.env' /var/www/a/.env",
+    "kd-server-read example-prod 'conf /var/www/a/config.ini /var/www/b/config.ini'",  # two paths are not the form
+    "kd-server-read example-prod 'conf /var/www/a/config.ini; cat /var/www/a/config.ini'",
+    "kd-server-read example-prod conf /var/www/a/config.ini",  # unquoted: not one argument
+    "kd-server-read example-prod 'conf /home/x/.ssh/config.ini'",  # lifts only the config-file rule
+    "kd-server-read example-prod 'conf /etc/digipaddock/claude.env'",
+    "kd-data example-prod 'conf /var/www/a/config.ini'",
+    # the reader is the installed command by its bare name, not a file of that name somewhere
+    "./kd-server-read example-prod 'conf /var/www/a/config.ini'",
+    "work/tmp/kd-server-read example-prod 'conf /var/www/a/.env'",
+    "/usr/local/bin/kd-server-read example-prod 'conf /var/www/a/.env'",
+    "kd-task comment KD-1 'kd-server-read example-prod conf /var/www/a/config.ini'",
+])
+def test_config_files_stay_closed_outside_the_conf_form(command):
+    reason = guard.decide(command)
+    assert reason is not None and "секрет" in reason.lower(), (command, reason)
+
+
 def test_a_host_with_its_own_command_names_is_guarded_the_same(monkeypatch):
     # on a host that names commands acme-<word> the agent types those; the rules are the same
     monkeypatch.setattr(naming, "COMMANDS", "acme")

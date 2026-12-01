@@ -19,7 +19,7 @@ from kd.registry import load_registry, read_json_file  # noqa: E402
 
 # the board is read with kd-task; its writes need board.write, which BOSS does not hold.
 COMMANDS = {"kd-task", "kd-boss-board", "kd-nudge", "kd-usage", "kd-worker", "kd-host-read",
-            "kd-monitor-read", "kd-notes"}
+            "kd-monitor-read", "kd-notes", "kd-server-read"}
 
 
 def _policy():
@@ -35,7 +35,7 @@ def _policy():
 
 def _instruction():
     return render_instruction_files(
-        HERE / "CLAUDE.md", agent="boss", owner_language="ru", board_write=False
+        HERE / "CLAUDE.md", agent="boss", owner_language="ru", board_write=False, servers_view=True
     )
 
 
@@ -55,6 +55,7 @@ def test_manifest_is_the_coordinator_profile_of_four_capabilities():
         "host.read",
         "monitor.read",
         "net.egress",  # the host's standing exit; it names no host itself
+        "servers.view",  # read-only commands on the servers through the data user's read key
         "usage.read",
         "worker.request",
     ]
@@ -86,7 +87,7 @@ def test_policy_reads_the_board_and_writes_only_through_wrappers():
     bash = sorted(rule for rule in allow if rule.startswith("Bash("))
     assert all(
         re.match(
-            r"Bash\((kd-task (view|list|search|scope|result|message|thread|waits|projects|chat|file|claim|create|edit|handoff|brief-review)|kd-boss-board [a-z-]+|kd-data|kd-host-read [a-z]+|kd-monitor-read [a-z]+|kd-notes add|kd-nudge|kd-usage show|kd-worker (request|status|result|cancel)) \*\)$",
+            r"Bash\((kd-task (view|list|search|scope|result|message|thread|waits|projects|chat|file|claim|create|edit|handoff|brief-review)|kd-boss-board [a-z-]+|kd-data|kd-host-read [a-z]+|kd-monitor-read [a-z]+|kd-notes add|kd-nudge|kd-server-read|kd-usage show|kd-worker (request|status|result|cancel)) \*\)$",
             r,
         )
         for r in bash

@@ -34,7 +34,7 @@ Terms used across the code, the instructions and these documents. Command names 
 
 **Cabinet.** The owner's web application and PWA over the board, served by the cabinet service: the overview, the inbox, the board, cards with their thread, the agents and their chats, the feed, the servers and incidents, and the settings. People sign in with a passkey or a password and a one-time code, with a role (owner, partner, viewer) and the projects they may see. See [Cabinet](cabinet.md).
 
-**Capability.** A named power from the finite registry `common/agent-capabilities/`, for example `board.read`, `board.write`, `board.coordinate`, `agent.nudge`, `git.develop`, `git.mirror`, `forge.review`, `repo.read`, `host.read`, `data.read`, `diag.request`, `e2e.request`, `factory.request`, `worker.request`, `servers.read`, `servers.execute`, `monitor.read`, `monitor.manage`, `docs.read`, `usage.read`, `net.egress` (a card session's probe exit, [probe-egress.md](probe-egress.md)). Each capability names its module, wrappers, executor, resources, sandbox ceiling and install steps.
+**Capability.** A named power from the finite registry `common/agent-capabilities/`, for example `board.read`, `board.write`, `board.coordinate`, `agent.nudge`, `git.develop`, `git.mirror`, `forge.review`, `repo.read`, `host.read`, `data.read`, `diag.request`, `e2e.request`, `factory.request`, `worker.request`, `servers.read`, `servers.view`, `servers.execute`, `monitor.read`, `monitor.manage`, `docs.read`, `usage.read`, `net.egress` (a card session's probe exit, [probe-egress.md](probe-egress.md)). Each capability names its module, wrappers, executor, resources, sandbox ceiling and install steps.
 
 **Capability channel.** The path of a privileged call. A Unix socket served by `kd-cap-serve` under the user who must run the command. The service identifies the caller by `SO_PEERCRED`, checks the request against the channel's permission file and runs the program. Channel `self` runs a wrapper as the agent itself, outside the sandbox. Executor channels (`exec`, `forge`, `base`) run as a service user.
 
@@ -86,7 +86,7 @@ Terms used across the code, the instructions and these documents. Command names 
 
 **Forgejo.** The code host. The developer opens pull requests there; the owner approves them with a signature in the cabinet (the approver service then posts the Approve) or with Approve in Forgejo.
 
-**Gateway (read-only).** A forced-command program on every managed server (`agent-ro-gate`). It accepts only allowlisted read commands with checked arguments, runs them without a shell, and refuses secrets paths.
+**Gateway (read-only).** A forced-command program on every managed server (`agent-ro-gate`). It accepts only allowlisted read commands with checked arguments, runs them without a shell, and refuses secrets paths. Its profile depends on the key: the sysadmin's is the full one, the read key of `kd-server-read` (every other agent type) leaves out the login history, the server's protection scheme and the platform's own files, and the data key runs only `mysql`. A settings file is read only as `conf <path>`: parameter names, values hidden.
 
 **Grant.** A trusted record of an owner's decision, written by the cabinet service when the decision is signed: a plan approval for a sysadmin task, a one-time critical action, or a delegation grant. Executors check grants; agents cannot create them.
 
@@ -104,7 +104,7 @@ Terms used across the code, the instructions and these documents. Command names 
 
 **Kill switch.** A single root action that stops one power or one agent at once, for example removing a channel's permission file or disabling an agent. Agents know the kill switches but cannot run them.
 
-**Managed server.** A server the sysadmin watches and operates. It is reached only through the read-only gateway and the execution key.
+**Managed server.** A server the sysadmin watches and operates. It is reached only through the read-only gateway (the sysadmin's reads, the other agents' `kd-server-read`, `kd-data`) and the execution key.
 
 **Manifest.** `agents/<name>/agent.json`: name, model, optional reasoning effort (`effort`) and thread models (`threads`, e.g. the «Monitor» thread's model), profile, capabilities, sandbox profile, working directory. Unknown fields are refused.
 
@@ -162,7 +162,7 @@ Terms used across the code, the instructions and these documents. Command names 
 
 **Sandbox.** The OS sandbox around every shell command of an agent (bubblewrap on Linux): which paths are readable and writable, and which network hosts are reachable. Selected by a sandbox profile from the registry.
 
-**Service user.** A host user that is not an agent and runs one kind of executor, for example `<prefix>-exec` for server commands, `<prefix>-forge` for Forgejo, `<prefix>-cabinet` for the board and the cabinet, `<prefix>-review` for the approver of pull requests, and `<prefix>-repo`, `<prefix>-push`, `<prefix>-transcribe`, `<prefix>-observe`, `<prefix>-data` (the product databases' read key of `kd-data`), `<prefix>-ci`. The list is `SERVICE_ROLES` in `common/kd/naming.py`.
+**Service user.** A host user that is not an agent and runs one kind of executor, for example `<prefix>-exec` for server commands, `<prefix>-forge` for Forgejo, `<prefix>-cabinet` for the board and the cabinet, `<prefix>-review` for the approver of pull requests, and `<prefix>-repo`, `<prefix>-push`, `<prefix>-transcribe`, `<prefix>-observe`, `<prefix>-data` (the product databases' read key of `kd-data` and the servers' read key of `kd-server-read`), `<prefix>-ci`. The list is `SERVICE_ROLES` in `common/kd/naming.py`.
 
 **Session.** One agent in one cabinet thread — a card's thread, its chat or its «Monitor» thread: a record in the board with the conversation's runtime id, fixed to that agent, thread and card by its first delivery. It outlives its processes: a session is run by at most one Claude process at a time, one turn at a time, and when the process closes (idle, a reinstall, a slot given up) the next turn starts a new process that resumes the same conversation by its runtime id — except in a «Monitor» thread, where a wake that finds no process starts a new conversation and reads what earlier wakes did as data. Two threads are two sessions with separate conversations, even of the same agent on related cards. The terms around it:
 - *Claude process* — one run of `claude` the session host starts for a session in a transient unit under the agent's user; it lives for one or many turns.
