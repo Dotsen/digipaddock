@@ -1,0 +1,12 @@
+#!/usr/bin/python3 -I
+"""kd-card-cleanup run [--report] — what closed cards left on the agents' host; see kd/card_cleanup.py."""
+
+import os
+import sys
+
+COMMON = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, COMMON)
+
+from kd import card_cleanup  # noqa: E402
+
+sys.exit(card_cleanup.main())

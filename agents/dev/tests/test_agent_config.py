@@ -200,8 +200,18 @@ def test_a_stage_of_a_chain_plan_works_on_the_plans_branch_and_publishes_before_
     for phrase in ("`[board] KD-<m>: every stage is handed in — publish every pull request of the plan (kd-forge "
                    "publish in each repository it has one), lead each to the owner's decision, then merge them in "
                    "the order the brief names`", "followed by `: <project>#<N>, …` — the plan's open pull requests",
-                   "git worktree remove ../<Repo>.KD-<m>"):
+                   "Each `kd-merge` removes that repository's `work/<Repo>.KD-<m>` and its merged branch itself"):
         assert phrase in PLAYBOOKS["chain-plan.md"], phrase
+
+
+def test_no_manual_worktree_removal_after_a_merge_kd_merge_cleans_up():
+    # KD-9530: the merge wrapper removes the card's worktree and merged branches; the daily job the rest
+    assert "git worktree remove" not in ALL
+    merge = PLAYBOOKS["merge-and-release.md"]
+    for phrase in ("`kd-merge` cleans up itself", "never remove a worktree or a branch by hand",
+                   "the merge removes the card's worktree, the shell must not stand in it"):
+        assert phrase in merge, phrase
+    assert "A card's stand-check scripts go to `work/tmp/cards/KD-<n>/`." in ALL
     # the shared text no longer says that nobody ever works on a plan's parent
     assert "the parent has no turn of its own and nobody works on it directly" not in ALL
     # KD-9461: what a chain plan gives its parent concerns the dev alone, so it moved from the shared text

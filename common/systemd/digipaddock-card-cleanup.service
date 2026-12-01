@@ -1,0 +1,14 @@
+[Unit]
+Description=DigiPaddock: daily cleanup of what closed cards left (tmp of cards, dev's worktrees and branches)
+Wants=digipaddock-cabinet.socket
+After=digipaddock-cabinet.socket network-online.target
+OnFailure=digipaddock-alert@digipaddock-card-cleanup.service
+
+[Service]
+Type=oneshot
+# root: reads the cards through the socket; every deletion runs as the agent's own user (runuser), never as root
+ExecStart=/usr/bin/python3 -I /opt/digipaddock/common/bin/kd-card-cleanup run
+StateDirectory=digipaddock/card-cleanup
+StateDirectoryMode=0700
+TimeoutStartSec=1800
+PrivateTmp=yes

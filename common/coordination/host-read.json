@@ -10,6 +10,7 @@
     "digipaddock-cabinet-export.service",
     "digipaddock-cabinet-push.service",
     "digipaddock-cabinet.service",
+    "digipaddock-card-cleanup.service",
     "digipaddock-deploys.service",
     "digipaddock-hindsight-status.service",
     "digipaddock-mirror.service",

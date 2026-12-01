@@ -221,7 +221,8 @@ def test_cabinet_setup_modes_user_group_and_units():
                      "digipaddock-cabinet-export.service", "digipaddock-cabinet-export.timer", "digipaddock-board-sync.path", "digipaddock-board-grants.path",
                      "digipaddock-board-deliver.service", "digipaddock-board-deliver.timer",
                      "digipaddock-alert-watch.service", "digipaddock-alert-watch.timer",
-                     "digipaddock-hindsight-status.service", "digipaddock-hindsight-status.timer"]
+                     "digipaddock-hindsight-status.service", "digipaddock-hindsight-status.timer",
+                     "digipaddock-card-cleanup.service", "digipaddock-card-cleanup.timer"]
     for unit in units:
         assert (COMMON / "systemd" / unit).is_file(), unit
     assert 'kd_install_rendered "$REPO/common/systemd/$unit" "$UNITS/$unit" 0644' in text
@@ -229,7 +230,7 @@ def test_cabinet_setup_modes_user_group_and_units():
     enabled = re.search(r'^ENABLED="(.*)"$', text, re.M).group(1).split()
     assert enabled == ["digipaddock-openai-bridge.service", "digipaddock-model-keys.socket", "digipaddock-cabinet.socket", "digipaddock-cabinet-http.socket", "digipaddock-cabinet-push.service", "digipaddock-cabinet-export.timer",
                        "digipaddock-board-sync.path", "digipaddock-board-grants.path", "digipaddock-board-deliver.timer", "digipaddock-alert-watch.timer",
-                       "digipaddock-hindsight-status.timer"]
+                       "digipaddock-hindsight-status.timer", "digipaddock-card-cleanup.timer"]
     assert 'systemctl enable --now $ENABLED' in text
     # check asks the board itself, as the base user
     assert 'runuser -u "$base" -- "$CABINET_LINK" cards' in text

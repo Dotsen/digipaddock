@@ -46,11 +46,39 @@ def test_kd_forge_comment_file_only_from_agent_tmp_checked_on_the_open_file():
     assert '< "$5"' not in t
 
 
+CAP = "/opt/digipaddock/common/bin/kd-cap"
+CLEANUP = "/usr/bin/python3 -I /opt/digipaddock/common/kd/card_cleanup.py"
+
+
 def test_kd_merge_passes_merge_first():
     t = (BIN / "kd-merge").read_text(encoding="utf-8")
     assert 'forge_exec.py --agent "${KD_AGENT:-unknown}" merge "$@"' in t and "40 символов" in t
-    assert "exec /opt/digipaddock/common/bin/kd-cap run forge /opt/digipaddock/agents/dev/bin/forge_exec.py " in t
+    assert f"\n{CAP} run forge /opt/digipaddock/agents/dev/bin/forge_exec.py " in t
     assert "sudo" not in t and "kd_user" not in t
+    # no path of its own from the environment: the wrapper runs outside the sandbox
+    assert t.count("/opt/digipaddock/") == 3 and "${KD_" not in t.replace("${KD_AGENT:-unknown}", "")
+
+
+def _merge_copy(tmp_path, rc: int, cleanup_rc: int = 0):
+    """The wrapper with its two absolute commands swapped for stubs: the channel exits ``rc``, the cleanup records its
+    arguments."""
+    log = tmp_path / "log"
+    cap = tmp_path / "cap"
+    cap.write_text(f'#!/bin/bash\necho "cap $*" >> {log}\necho merged-out\nexit {rc}\n', encoding="utf-8")
+    clean = tmp_path / "clean"
+    clean.write_text(f'#!/bin/bash\necho "cleanup $*" >> {log}\necho removed: x\nexit {cleanup_rc}\n',
+                     encoding="utf-8")
+    for stub in (cap, clean):
+        stub.chmod(0o755)
+    text = (BIN / "kd-merge").read_text(encoding="utf-8")
+    copy = tmp_path / "kd-merge"
+    copy.write_text(text.replace(CAP, str(cap)).replace(CLEANUP, str(clean)), encoding="utf-8")
+    return copy, log
+
+
+def _merge_run(copy, *args):
+    env = {k: v for k, v in os.environ.items() if k != "KD_AGENT"}
+    return subprocess.run([BASH, str(copy), *args], capture_output=True, text=True, timeout=30, env=env)
 
 
 def test_executor_is_isolated_python_with_tight_umask():
@@ -124,3 +152,27 @@ def test_kd_forge_comment_symlink_to_secret_is_refused_before_reading(tmp_path):
     rc, out, err = _run("comment", "digipaddock", "12", "--file", str(link))
     assert rc == 2 and "must be in /srv/digipaddock-agents/dev/work/tmp/" in err and out == "", err
     assert "token" not in err
+
+
+# --- KD-9530: kd-merge cleans the card's worktree and branches after a merge that went through ---
+
+@pytest.mark.skipif(BASH is None or os.name == "nt", reason="нужен bash")
+@pytest.mark.parametrize("rc,cleans", [(0, True), (3, True), (1, False), (2, False)])
+def test_kd_merge_cleans_only_after_a_merge_and_keeps_the_merge_exit_code(tmp_path, rc, cleans):
+    copy, log = _merge_copy(tmp_path, rc)
+    sha = "a" * 40
+    proc = _merge_run(copy, "digipaddock", "12", sha, "--release")
+    assert proc.returncode == rc
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == ("cap run forge /opt/digipaddock/agents/dev/bin/forge_exec.py --agent unknown merge "
+                        f"digipaddock 12 {sha} --release")
+    assert "merged-out" in proc.stdout and ("removed: x" in proc.stdout) is cleans
+    assert lines[1:] == ([f"cleanup merged digipaddock 12 {sha} --release"] if cleans else [])
+
+
+@pytest.mark.skipif(BASH is None or os.name == "nt", reason="нужен bash")
+@pytest.mark.parametrize("rc", [0, 3])
+def test_kd_merge_cleanup_failure_prints_a_line_and_keeps_the_exit_code(tmp_path, rc):
+    copy, _ = _merge_copy(tmp_path, rc, cleanup_rc=1)
+    proc = _merge_run(copy, "digipaddock", "12", "a" * 40)
+    assert proc.returncode == rc and "cleanup: failed (exit 1)" in proc.stdout

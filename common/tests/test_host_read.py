@@ -79,6 +79,13 @@ def test_catalog_lists_the_timer_jobs_whose_journals_were_checked() -> None:
     assert "/var/log/digipaddock" not in catalog.roots
 
 
+def test_catalog_lists_the_card_cleanup_journal() -> None:
+    # KD-9530: paths of agents' folders, card ids, branch names and git's last error line — what was removed, what
+    # was kept and why, and the summary of what accumulated
+    catalog = host_read.load_catalog(ROOT / "common/coordination/host-read.json")
+    assert "digipaddock-card-cleanup.service" in catalog.units
+
+
 @pytest.mark.parametrize(
     "root",
     ["relative/path", "/var/lib/digipaddock/*", "/var/lib/digipaddock/attention/", "/var/lib/../etc",

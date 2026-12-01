@@ -4,4 +4,12 @@
 # The owner's consent is the Approve in Forgejo on this sha, checked by the executor and by Forgejo itself; no Claude
 # Code card (KD-194 spec 5.12). The executor runs as the forge user behind the agent's forge channel.
 # Сбой выкатки — владельцу: journalctl -u digipaddock-release на хосте фабрики.
-exec /opt/digipaddock/common/bin/kd-cap run forge /opt/digipaddock/agents/dev/bin/forge_exec.py --agent "${KD_AGENT:-unknown}" merge "$@"
+# After a merge that went through (0; 3 — merged, the release unconfirmed) the card's worktree and its merged branches
+# leave dev's clone (KD-9530), as dev: the executor never sees the clones. A cleanup failure prints a line and never
+# changes the exit code, which stays the merge's.
+/opt/digipaddock/common/bin/kd-cap run forge /opt/digipaddock/agents/dev/bin/forge_exec.py --agent "${KD_AGENT:-unknown}" merge "$@"
+rc=$?
+if [ "$rc" = 0 ] || [ "$rc" = 3 ]; then
+  /usr/bin/python3 -I /opt/digipaddock/common/kd/card_cleanup.py merged "$@" || echo "cleanup: failed (exit $?)"
+fi
+exit "$rc"

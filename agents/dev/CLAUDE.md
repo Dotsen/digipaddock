@@ -20,7 +20,7 @@ The PreToolUse hook refuses these three forms before the command runs:
 
 ## Sessions
 
-Two sessions of yours may run at the same time, each woken in one thread: a card's thread or your cabinet chat — the session note names which. A session works only the card of its thread, in that card's own worktree, and never touches another card's worktree or branch — the other session may be working there right now. The clone itself (`work/<Repo>`) stays on its base branch: use it only for `git fetch origin`, `git fetch github` and `git worktree add/remove`.
+Two sessions of yours may run at the same time, each woken in one thread: a card's thread or your cabinet chat — the session note names which. A session works only the card of its thread, in that card's own worktree, and never touches another card's worktree or branch — the other session may be working there right now. The clone itself (`work/<Repo>`) stays on its base branch: use it only for `git fetch origin`, `git fetch github`, `git worktree add` and `kd-merge`, which removes the card's worktree and merged branches (`playbooks/merge-and-release.md`). A card's stand-check scripts go to `work/tmp/cards/KD-<n>/`.
 
 ## Repository CLAUDE.md precedence
 
