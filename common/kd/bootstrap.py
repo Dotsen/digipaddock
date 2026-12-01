@@ -2,7 +2,7 @@
 
 ``bootstrap.sh <phase>|all [--plan] [--overlay <dir> --code <dir>]`` as root. Phases, in order: preflight (the OS
 packages, the overlay, root's key to the forge), tree (the first release tree, by kd-release --bootstrap), base
-(stage_setup.sh, the session host), hindsight, agents (new_agent.sh per role, then the board's projects — their
+(certbot's Let's Encrypt account — the owner's, stage_setup.sh, the session host), hindsight, agents (new_agent.sh per role, then the board's projects — their
 routes name registered agents), components (what their installers make), secrets (their directories come with the
 installers above), keys (the public keys and where they go), logins (Claude Code per user, each role on the session
 host with its slots, then what needs a login: the worker slots, kd-review's signer), check (every check again, the
@@ -124,6 +124,12 @@ def steps(install, projects, where, *, host, opt=OPT) -> Dict[str, List[Step]]:
         if where.overlay else (),
         "there is no tree — bootstrap.sh tree --overlay <dir> --code <dir>"))
 
+    # the cabinet's certificate needs certbot's Let's Encrypt account: accepting its terms is the owner's (KD-9513);
+    # before the foundation, whose nginx step asks for the certificate
+    out["base"].append(Step(
+        "base", "Let's Encrypt account", sh("common/install/board_setup.sh", "account"), (),
+        "the cabinet's certificate needs certbot's account — accept Let's Encrypt's terms: "
+        "certbot register --agree-tos -m <your e-mail>"))
     stage = sh("common/install/stage_setup.sh")
     out["base"].append(Step(
         "base", "foundation", stage + ("--check",),

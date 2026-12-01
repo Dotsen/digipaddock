@@ -101,7 +101,7 @@ def test_a_failed_check_installs_and_checks_again():
     out, err = io.StringIO(), io.StringIO()
     assert bootstrap.run_phases(["base"], steps, run=fixing, out=out, err=err) == 0, err.getvalue()
     check, apply = " ".join(stage.check), " ".join(stage.apply[0])
-    assert run.calls[:3] == [check, apply, check]
+    assert run.calls[1:4] == [check, apply, check]  # after the Let's Encrypt account's check
     assert "installed" in out.getvalue()
     # still failing after the install: the owner's turn
     run = Fake(fail=["stage_setup.sh --check"])
@@ -258,6 +258,25 @@ def test_an_installers_own_owner_step_stops_with_3():
     assert rc == 3
     assert "owner's step — component mirror: the installer's lines above" in err.getvalue()
     assert "failure" not in err.getvalue() and "bootstrap.sh components" in err.getvalue()
+
+
+def test_lets_encrypt_account_is_the_owners_step_before_the_foundation():
+    """KD-9513: a new host's certbot has no Let's Encrypt account and certbot --non-interactive refuses without one;
+    accepting the terms is the owner's — base stops at it with 3 before the foundation, and --plan and check say it."""
+    steps = _steps()
+    account = steps["base"][0]
+    assert account.name == "Let's Encrypt account" and steps["base"][1].name == "foundation"
+    assert account.check == ("bash", f"{OPT}/common/install/board_setup.sh", "account") and account.apply == ()
+    assert "certbot register --agree-tos -m <your e-mail>" in account.manual
+    run = Fake(fail=["board_setup.sh account"])
+    err = io.StringIO()
+    assert bootstrap.run_phases(["base"], steps, run=run, out=io.StringIO(), err=err) == 3
+    assert "owner's step — Let's Encrypt account" in err.getvalue() and "certbot register" in err.getvalue()
+    assert "then again: bootstrap.sh base" in err.getvalue()
+    assert not any("stage_setup.sh" in c for c in run.calls)  # nothing of the foundation ran
+    rc, out, _ = _all(steps, Fake(fail=["board_setup.sh account"]), plan=True)
+    assert rc == 0 and "manual      Let's Encrypt account: " in out and "certbot register" in out
+    assert any(s.name == "Let's Encrypt account" for s in steps["check"])
 
 
 def test_components_check_their_install_and_the_owners_parts_come_with_the_logins():

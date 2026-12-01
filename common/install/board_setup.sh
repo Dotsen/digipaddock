@@ -2,15 +2,27 @@
 # DigiPaddock: nginx for the cabinet host (cabinet_host of host/host.json) on the factory host — the owner
 # cabinet (its web through the
 # cabinet's http socket, its built frontend, the security headers). Idempotent, root; run by cabinet_setup.sh install.
-# usage: bash /opt/digipaddock/common/install/board_setup.sh
+# usage: bash /opt/digipaddock/common/install/board_setup.sh [account]
+#   account — only whether certbot may ask for the certificate (bootstrap's owner step before the foundation)
+# Exit 3: certbot has no Let's Encrypt account — the owner's step, printed; nothing changed.
 set -euo pipefail
 REPO=/opt/digipaddock
+mode=${1:-install}
+case $mode in install|account) ;; *) echo "usage: board_setup.sh [account]" >&2; exit 2 ;; esac
 # shellcheck source=lib/naming.sh
 . "$REPO/common/install/lib/naming.sh"
+# shellcheck source=lib/letsencrypt.sh
+. "$REPO/common/install/lib/letsencrypt.sh"
 # the site's host name and the factory host's address — host/host.json of the release tree
 HOST=$(kd_host cabinet_host) || { echo "host/host.json is unreadable" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "root is required" >&2; exit 1; }
+if [ "$mode" = account ]; then
+  kd_le_ready "$HOST" || { kd_le_owner_step; exit 3; }
+  exit 0
+fi
 kd_factory_host || exit 1  # behind NAT — by the cabinet's DNS
+# before anything of the site: a new host's certbot without an account is the owner's to register
+kd_le_ready "$HOST" || { kd_le_owner_step; exit 3; }
 
 install -d -o root -g root -m 0755 /var/www/$HOST
 # the cabinet's logs in a directory of their own (only they: the host reader's default ACL there is no
