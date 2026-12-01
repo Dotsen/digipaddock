@@ -1,0 +1,12 @@
+#!/usr/bin/python3 -I
+"""kd-memory-facts — the PostToolUse hook of an agent's own settings: Hindsight facts by the title of the session's
+card, after the agent's `kd-task view <card>` (kd/memory_facts.py). Decides nothing; always code 0."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from kd.memory_facts import main
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,7 +11,7 @@ actions, in order: the board grant is deferred (step 40); every ACL and channel 
   6. group digipaddock-cabinet: digi-boss joins it through common/install/cabinet_setup.sh grant: the board's socket (KD-225)
   7. download /opt/digipaddock-claude/claude: Claude Code of common/install/versions.json, root's for every agent: root:root 0755, its sha256 checked before it is installed (common/install/claude_setup.sh; network once a version); digi-boss removes an older install's copy in its home (.local/bin/claude, .local/share/claude)
   8. dir /home/digi-boss/.config: digi-boss:digi-boss 0700, made by digi-boss
-  9. plugin hindsight: if /etc/hindsight/coding-agent.env exists: @vectorize-io/hindsight-coding-agents through npx for digi-boss (network)
+  9. plugin hindsight: if /etc/hindsight/coding-agent.env exists: @vectorize-io/hindsight-coding-agents through npx for digi-boss (network), and the kd-memory-facts hook (PostToolUse) added by digi-boss to its ~/.claude/settings.json
  10. file /home/digi-boss/.hindsight/coding-agent.json: digi-boss:digi-boss 0600, made by digi-boss if Hindsight runs: holds the API key (value not shown)
  11. registry /etc/digipaddock/agents.json: set boss = {"runtime": "generated", "user": "digi-boss"}
  12. dir /srv/digipaddock-agents/boss: root:root 0755

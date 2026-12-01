@@ -160,7 +160,7 @@ project's `route` and `done_by` must name roles of the host.
 | The agents' instructions | A Memory section: when to search and when to store | No Memory section and no Hindsight tool named anywhere: the agent is never told to call what it does not have |
 | The cabinet | Settings → Hindsight (status, banks, versions, spend) and a memory bank per project | The Hindsight page says the service is not installed; projects have no memory bank field |
 | What the host needs | 8 GB of memory, 4 vCPU, 30 GB of disk, PostgreSQL with pgvector; its model calls spend the subscription | 2 GB of memory, 2 vCPU, 20 GB of disk |
-| Install phases | `hindsight` installs the server, `agents` gives each agent the Hindsight plugin | `hindsight` does nothing; no plugin |
+| Install phases | `hindsight` installs the server, `agents` gives each agent the Hindsight plugin and the `kd-memory-facts` hook | `hindsight` does nothing; no plugin |
 
 The mark of a host with the memory service is the server's env, `/etc/hindsight/coding-agent.env`, which
 `hindsight_setup.sh install` writes: the plugin, the agents' instructions, the cabinet and its status collector all

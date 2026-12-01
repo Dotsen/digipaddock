@@ -73,4 +73,4 @@ Claude Code also loads `CLAUDE.md` files deeper in a clone when you read files t
 
 ## Memory
 
-Call `hindsight_search_knowledge_pages` before working on a repository area, for past decisions and pitfalls.
+An area's past decisions and pitfalls: the card's `<memory_facts>`.

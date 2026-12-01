@@ -139,7 +139,8 @@ ADD_USER_EFFECTS = (
         "plugin",
         "hindsight",
         f"if {HINDSIGHT_ENV} exists: @vectorize-io/hindsight-coding-agents through npx"
-        " for {user} (network)",
+        " for {user} (network), and the kd-memory-facts hook (PostToolUse) added by {user} to its"
+        " ~/.claude/settings.json",
     ),
     (
         "file",

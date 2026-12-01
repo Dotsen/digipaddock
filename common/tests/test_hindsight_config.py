@@ -23,7 +23,9 @@ def test_env_example_has_required_keys_and_no_secrets():
                 "HINDSIGHT_API_LLM_PROVIDER=claude-code", "HF_HUB_OFFLINE=1", "HINDSIGHT_API_LOG_LEVEL=info",
                 # a page refresh fits behind consolidation; the cabinet's bank operations; a week of LLM traces
                 "HINDSIGHT_API_REFLECT_WALL_TIMEOUT=900", "HINDSIGHT_API_AUDIT_LOG_ENABLED=true",
-                "HINDSIGHT_API_AUDIT_LOG_RETENTION_DAYS=90", "HINDSIGHT_API_LLM_TRACE_RETENTION_DAYS=8"):
+                "HINDSIGHT_API_AUDIT_LOG_RETENTION_DAYS=90", "HINDSIGHT_API_LLM_TRACE_RETENTION_DAYS=8",
+                # a `budget: low` recall (kd-memory-facts) answers in seconds
+                "HINDSIGHT_API_RERANKER_MAX_CANDIDATES_LOW=40"):
         assert key in text, key
     assert "@db_password@" in text and "@tenant_key@" in text and "sk-" not in text  # placeholders, not values
 
@@ -78,10 +80,15 @@ def test_hindsight_template_opt_in_only_agents_dir():
     assert cfg["serverMode"] == "self-hosted" and cfg["apiUrl"] == "http://127.0.0.1:9077"
     assert "apiToken" not in cfg  # stage_setup.sh puts the key in from /etc/hindsight/coding-agent.env
     assert cfg["optInOnly"] is True and cfg["optInPaths"] == ["/srv/digipaddock-agents"]
-    assert cfg["retainSessions"] is False and cfg["autoInject"] == "pages"
+    # the plugin asks by the session's first prompt, an agent's is the wake line: the facts by the card's title
+    # come from the platform's own hook instead (kd/memory_facts.py)
+    assert cfg["retainSessions"] is False and cfg["autoInject"] == "none"
     assert "autoReflect" not in cfg  # deprecated in 0.8.0 (a WARN on every call); autoInject is in force
     assert cfg["codebaseSurvey"] is False and cfg["autoSeed"] is False and cfg["gitIngest"] == "none"
-    assert cfg["autoUpdate"] is False and cfg["pageRefreshEveryTurns"] == 30 and cfg["pageTriggerCron"] == "H H(3-5) * * *"
+    assert cfg["autoUpdate"] is False and cfg["pageRefreshEveryTurns"] == 30
+    # a page refreshes once a week, on its own hashed weekday: a nightly refresh rebuilt every page of a bank with
+    # one new fact (about 230K input tokens a page)
+    assert cfg["pageTriggerCron"] == "H H(3-5) * * H"
     # dev gets its OWN bank, not coding-agent::DigiPaddock: otherwise the bank is shared with the owner's local sessions
     # Generated agents start in work/: the bank would be named after it (coding-agent::work) and shared by
     # sysadmin and boss (M02 stage probe) — every agent folder maps to its own bank.

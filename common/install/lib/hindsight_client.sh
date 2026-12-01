@@ -1,6 +1,7 @@
 # shellcheck shell=bash
-# hindsight_client_for <user> — the Hindsight memory of an agent's user: the Claude Code plugin and
-# ~/.hindsight/coding-agent.json with the key. As root; everything in the user's home — on its behalf, atomically.
+# hindsight_client_for <user> — the Hindsight memory of an agent's user: the Claude Code plugin,
+# ~/.hindsight/coding-agent.json with the key and the kd-memory-facts hook in ~/.claude/settings.json. As root;
+# everything in the user's home — on its behalf, atomically.
 # Returns 0/1 and does not exit: called by stage_setup.sh (for every user from agents.json) and add_user.sh.
 # No /etc/hindsight/coding-agent.env (the Hindsight server is not on the factory host yet) — skipped, code 0. REPO
 # comes from the calling script.
@@ -46,4 +47,7 @@ with os.fdopen(fd, "w", encoding="utf-8") as f:
 os.chmod(tmp, 0o600)
 os.replace(tmp, dst)
 PY
+  # the facts a card's session gets by the card's title (kd/memory_facts.py): a PostToolUse hook in the user's own
+  # ~/.claude/settings.json, beside the plugin's hooks and after its install, which rewrites them; the user writes
+  runuser -u "$u" -- /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from kd import memory_facts; memory_facts.register()' "$REPO/common" || return 1
 }

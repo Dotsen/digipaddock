@@ -209,8 +209,8 @@ Details: [security model](security-model.md).
 ## Memory
 
 Agents keep a notes file across sessions and, with the optional memory service ([Hindsight](https://github.com/vectorize-io/hindsight)),
-a memory bank each: they search it before answering about history and store finished cards, the owner's decisions
-and pitfalls. A project can have its own bank shared by whoever works on its cards. A host without the service runs
+a memory bank each: a card's session gets the bank's facts on the card's topic by itself, and agents store finished
+cards, the owner's decisions and pitfalls. A project can have its own bank shared by whoever works on its cards. A host without the service runs
 on 2 GB of memory.
 
 Details: [installing: with or without the memory service](install.md#with-or-without-the-memory-service).

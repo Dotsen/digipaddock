@@ -49,6 +49,36 @@ Bank counts, pending work, failed work and last write use the upstream
 diagnostics do not incur LLM synthesis. An active backup timer is shown as such, without claiming that a
 backup completed or that recovery was tested.
 
+## What a session gets from memory
+
+A card's session gets the bank's facts on the card's own topic without asking. The platform's hook
+`kd-memory-facts` (PostToolUse on Bash, in the agent user's own `~/.claude/settings.json`, written by the installer
+beside the plugin's hooks) waits for the agent's own `kd-task view <the session's card>` — the first command of every
+wake — takes the card's title from the view's first line, asks the session's bank through the recall API and adds at
+most eight dated one-line facts to that command's output as a `<memory_facts>` block, framed as data, never as
+instructions. The title is what the agent's own command printed: the trusted wake line carries no card text, and no
+board channel is called outside the session.
+
+- **Once a conversation**, again after a day (a long session is compacted by then); a failed call is tried once more.
+  The hook decides nothing and never fails a turn: no server, a timeout or an empty answer is silence.
+- **Fast by a short candidate list.** The recall asks with `budget: low`, and the server's env sets
+  `HINDSIGHT_API_RERANKER_MAX_CANDIDATES_LOW=40`: the local cross-encoder scores about eight candidates a second on
+  the server's CPU share, so the default 300 took 30–60 s and timed out; 40 answer in 2–7 s. Reflect and the page
+  refresh pass no budget and keep the default list.
+- **The plugin's own injection is off** (`autoInject: "none"`): it asks by the session's first prompt, and an agent's
+  first prompt is the wake line, so it returned page names unrelated to the card. The memory tools stay:
+  `hindsight_search_knowledge_pages` finds overview pages, `hindsight_reflect` a single fact (slow).
+- **Only a card's session.** A chat, the “Monitor” thread, a worker, a check run and a probe get no block; there the
+  agent searches memory itself. The bank is the session's: the role bank, or the project's bank below.
+- **What is recorded.** One line a call in the agent's `~/.hindsight/coding-agents-logs/kd-facts.jsonl`: time, card,
+  bank, the number of facts, the answer time or the error's class — never the query or a fact. The block itself is
+  in the session's transcript.
+
+Knowledge pages refresh once a week (`pageTriggerCron: "H H(3-5) * * H"`: each page on its own hashed weekday, between
+03:00 and 05:59). A nightly refresh rebuilt every page of a bank that gained one fact — about 230K input tokens a
+page — and most rebuilt pages did not change. The plugin applies the schedule to the pages of a bank it seeds; a bank
+shared with sessions outside the factory follows the schedule of whoever seeds it.
+
 ## Project memory
 
 A cabinet project may name a Hindsight bank: Settings → Projects → «Hindsight memory bank» (`memory_bank` of
