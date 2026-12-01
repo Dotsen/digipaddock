@@ -60,7 +60,7 @@ class Fetch:
 
     def __call__(self, config, bank, query):
         self.calls.append((bank, query))
-        if isinstance(self.result, Exception):
+        if isinstance(self.result, BaseException):
             raise self.result
         return self.result
 
@@ -247,6 +247,20 @@ def test_a_failed_call_is_retried_a_bounded_number_of_times(tmp_path):
     )  # the class only: an upstream error body is never copied
     # the same session after the server came back in a day
     assert _run(home, now=1000.0 + memory_facts.REFRESH_AFTER + 10)[0]
+
+
+def test_a_hook_killed_during_the_call_has_spent_its_try(tmp_path):
+    # Claude Code kills a hook at its timeout: the try is counted before the call, or every view would ask again
+    home = _home(tmp_path)
+    killed = Fetch(SystemExit())
+    for at in range(memory_facts.TRIES):
+        with pytest.raises(SystemExit):
+            _run(home, fetch=killed, now=1000.0 + at)
+    assert (
+        _run(home, fetch=killed, now=1010.0)[0] is None
+        and len(killed.calls) == memory_facts.TRIES
+    )
+    assert _log(home) == []
 
 
 def test_facts_are_bounded_single_lines_and_cannot_close_the_block(tmp_path):

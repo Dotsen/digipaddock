@@ -13,7 +13,7 @@ of card text and no board channel is called outside the session. Only a card's s
 a chat, a monitor thread, a worker or a probe (no bank in its config) gets nothing. The bank is the plugin's: the
 longest ``mapPathToBank`` prefix of the session's folder, else ``bankId`` (the project's bank the launcher pinned
 through ``$HINDSIGHT_CONFIG``). One answer a conversation: ``~/.hindsight/kd-facts.json`` remembers it for a day (a long
-session is compacted by then); a failed call is retried ``TRIES`` times. Every call leaves one line without any query
+session is compacted by then); a call without an answer is tried ``TRIES`` times. Every call leaves one line without any query
 or fact text in ``~/.hindsight/coding-agents-logs/kd-facts.jsonl``. The hook decides nothing and never fails a turn:
 code 0 always, no output unless there are facts.
 """
@@ -32,8 +32,10 @@ from urllib.parse import quote
 from kd.memory_bank import BANK, ROLE_CONFIG
 
 HOOK = "/opt/digipaddock/common/bin/kd-memory-facts"
-RECALL_TIMEOUT = 20  # seconds; a recall with the short candidate list takes 2-7
-HOOK_TIMEOUT = 30  # the hook's own, in the agent's settings
+# seconds; a recall with the short candidate list takes 4-7 on a quiet host, 8-12 on a busy one, and more when
+# several sessions wake at once (after a release): the reranker shares the server's CPU
+RECALL_TIMEOUT = 40
+HOOK_TIMEOUT = 50  # the hook's own, in the agent's settings
 CARD = re.compile(r"[A-Z][A-Z0-9]{0,7}-[1-9][0-9]{0,5}")  # as agent-launch takes it
 EVENT_LIMIT = 4 << 20
 CONFIG_LIMIT = 1 << 20
@@ -47,7 +49,7 @@ QUERY_CHARS = 300
 REFRESH_AFTER = (
     24 * 3600
 )  # the same conversation gets its facts again: compacted away by then
-TRIES = 2  # failed calls a conversation, per REFRESH_AFTER
+TRIES = 2  # calls without an answer a conversation, per REFRESH_AFTER
 KEEP = 30 * 86400  # the state forgets a conversation after this
 STATE = Path(".hindsight") / "kd-facts.json"
 LOG = Path(".hindsight") / "coding-agents-logs" / "kd-facts.jsonl"
@@ -277,10 +279,11 @@ def facts_for(
         "bank": bank,
         "session": session,
     }
+    # counted before the call: a hook killed at its own timeout must not ask again on every view
+    _mark(home, session, started, ok=False)
     try:
         text = render(card, bank, (fetch or recall)(config, bank, title))
     except Exception as exc:  # noqa: BLE001 — no server, a timeout, a foreign reply: the turn goes on without facts
-        _mark(home, session, started, ok=False)
         _note(
             home,
             {

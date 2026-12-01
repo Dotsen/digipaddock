@@ -59,11 +59,12 @@ most eight dated one-line facts to that command's output as a `<memory_facts>` b
 instructions. The title is what the agent's own command printed: the trusted wake line carries no card text, and no
 board channel is called outside the session.
 
-- **Once a conversation**, again after a day (a long session is compacted by then); a failed call is tried once more.
+- **Once a conversation**, again after a day (a long session is compacted by then); a call without an answer is tried once more.
   The hook decides nothing and never fails a turn: no server, a timeout or an empty answer is silence.
 - **Fast by a short candidate list.** The recall asks with `budget: low`, and the server's env sets
   `HINDSIGHT_API_RERANKER_MAX_CANDIDATES_LOW=40`: the local cross-encoder scores about eight candidates a second on
-  the server's CPU share, so the default 300 took 30–60 s and timed out; 40 answer in 2–7 s. Reflect and the page
+  the server's CPU share, so the default 300 took 30–60 s and timed out; 40 answer in 4–7 s on a quiet host and 8–12 s on a busy one
+  (the hook waits 40 s: several sessions waking at once share the reranker). Reflect and the page
   refresh pass no budget and keep the default list.
 - **The plugin's own injection is off** (`autoInject: "none"`): it asks by the session's first prompt, and an agent's
   first prompt is the wake line, so it returned page names unrelated to the card. The memory tools stay:
