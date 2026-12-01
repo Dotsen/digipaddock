@@ -520,7 +520,7 @@ def test_host_read_setup_grants_without_following_links():
     # admin-proposals is an agent's tree; root never walks it by path
     text = (COMMON / "install/host_read_setup.sh").read_text(encoding="utf-8")
     assert "setfacl -R" not in text
-    assert '"$REPO/common/kd/acl_walk.py" "$LIB/$d" "$observe"' in text
+    assert 'kd_host_read_grant "$LIB/$d"' in text  # lib/host_read.sh runs acl_walk.py (test_host_read_grant.py)
 
 
 def test_host_read_setup_grants_every_catalog_directory_under_var_lib():

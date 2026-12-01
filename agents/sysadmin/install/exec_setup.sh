@@ -33,6 +33,8 @@ esac
 cd /
 # shellcheck source=../../../common/install/lib/naming.sh
 . /opt/digipaddock/common/install/lib/naming.sh
+# shellcheck source=../../../common/install/lib/host_read.sh
+. /opt/digipaddock/common/install/lib/host_read.sh
 owned() { /usr/bin/python3 -I /opt/digipaddock/common/kd/owned_file.py "$@"; }
 base=$(kd_user base)
 exec_user=$(kd_user exec)
@@ -114,6 +116,8 @@ install_all() {
   # The agent writes its plans (kd-admin-propose); the cabinet reads them by the setgid group (the cabinet user's own
   # group, nobody else is in it).
   install -d -o "$user" -g "$cabinet" -m 2750 "$PROPOSALS"
+  # A host.read catalog directory: host.read (installed before this module) found none to grant on a new host.
+  kd_host_read_grant "$PROPOSALS"
   # Only the cabinet writes grants (the owner's decision); the exec user reads them by the setgid group (kd-admin-run).
   install -d -o "$cabinet" -g "$exec_user" -m 2750 "$GRANTS"
 }

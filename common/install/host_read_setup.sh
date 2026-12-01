@@ -24,8 +24,9 @@ NGINX_LOGS=/var/log/nginx/board
 # The private permission audit (kd-permlog through the base channel): the base user writes, root reads, no agent.
 AUDIT_DIR=/var/log/digipaddock-permission
 AUDIT_ROTATE=/etc/logrotate.d/digipaddock-permission
-# The catalog's directories under $LIB (common/coordination/host-read.json); granted through acl_walk.py, which
-# opens every entry by descriptor and never follows a link (admin-proposals is an agent's tree).
+# The catalog's directories under $LIB (common/coordination/host-read.json); granted through acl_walk.py
+# (lib/host_read.sh), which opens every entry by descriptor and never follows a link (admin-proposals is an agent's
+# tree). An installer that makes one of them after host.read grants it itself.
 GRANT_DIRS=(admin-proposals attention boss-promotions/grants boss-promotions/proposals release)
 # Never readable by the host reader: signatures, secrets, other agents' state, mixed and audit logs; check adds the
 # homes of every agent and of the exec, forge and repo users (logins and keys).
@@ -46,6 +47,8 @@ esac
 cd /
 # shellcheck source=lib/naming.sh
 . "$REPO/common/install/lib/naming.sh"
+# shellcheck source=lib/host_read.sh
+. "$REPO/common/install/lib/host_read.sh"
 observe=$(kd_user observe)
 base=$(kd_user base)
 
@@ -130,9 +133,10 @@ case $mode in
         if in_group "$u" "$g"; then gpasswd -d "$u" "$g" >/dev/null; echo "host.read: $u removed from group $g"; fi
       done
     done <<< "$users"
+    # a directory not made yet gets the grant from its own installer (lib/host_read.sh)
     for d in "${GRANT_DIRS[@]}"; do
       [ -d "$LIB/$d" ] || continue
-      /usr/bin/python3 -I "$REPO/common/kd/acl_walk.py" "$LIB/$d" "$observe"
+      kd_host_read_grant "$LIB/$d"
     done
     install -d -o root -g adm -m 0755 "$NGINX_LOGS"
     setfacl -d -m "u:$observe:r" "$NGINX_LOGS"
