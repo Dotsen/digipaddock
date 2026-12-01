@@ -6,7 +6,9 @@
 #   account — only whether certbot may ask for the certificate (bootstrap's owner step before the foundation)
 # Exit 3: certbot has no Let's Encrypt account — the owner's step, printed; nothing changed.
 set -euo pipefail
-REPO=/opt/digipaddock
+# the tree it runs from: /opt/digipaddock, or the code's checkout when bootstrap asks for the account before the
+# first tree (KD_HOST_JSON then names the overlay's host.json); the link /opt/digipaddock stays the link
+REPO=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." >/dev/null && pwd)
 mode=${1:-install}
 case $mode in install|account) ;; *) echo "usage: board_setup.sh [account]" >&2; exit 2 ;; esac
 # shellcheck source=lib/naming.sh

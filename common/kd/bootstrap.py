@@ -62,6 +62,7 @@ class Step(NamedTuple):
     apply: Tuple[Tuple[str, ...], ...] = ()  # the install commands in order; () — the owner's step
     manual: str = ""  # what the owner does when the check fails (or what an info step says)
     show: Tuple[str, ...] = ()  # files printed with the manual line (public keys)
+    treeless: bool = False  # its check needs no release tree: a plan before the first tree runs it too
 
 
 class Where(NamedTuple):
@@ -125,11 +126,15 @@ def steps(install, projects, where, *, host, opt=OPT) -> Dict[str, List[Step]]:
         "there is no tree — bootstrap.sh tree --overlay <dir> --code <dir>"))
 
     # the cabinet's certificate needs certbot's Let's Encrypt account: accepting its terms is the owner's (KD-9513);
-    # before the foundation, whose nginx step asks for the certificate
+    # before the foundation, whose nginx step asks for the certificate. Before the first tree it runs from the code
+    # with the overlay's cabinet_host: the account is certbot's, not the tree's, and a plan says it as it is (KD-9528)
+    account = (("env", f"KD_HOST_JSON={where.overlay}/host/host.json", "bash",
+                f"{where.code}/common/install/board_setup.sh", "account") if where.overlay
+               else sh("common/install/board_setup.sh", "account"))
     out["base"].append(Step(
-        "base", "Let's Encrypt account", sh("common/install/board_setup.sh", "account"), (),
+        "base", "Let's Encrypt account", account, (),
         "the cabinet's certificate needs certbot's account — accept Let's Encrypt's terms: "
-        "certbot register --agree-tos -m <your e-mail>"))
+        "certbot register --agree-tos -m <your e-mail>", treeless=bool(where.overlay)))
     stage = sh("common/install/stage_setup.sh")
     out["base"].append(Step(
         "base", "foundation", stage + ("--check",),
@@ -267,7 +272,8 @@ def _again(phase) -> str:
 def run_phase(phase, phase_steps, *, run, out, err, plan=False, again=_again, checked=True) -> int:
     """One phase. A failing check: plan — said; else its install, then the check again. check — every check runs.
     ``again(phase)`` — the command that runs the phase again, said with a stop. ``checked=False`` — a plan before
-    the first tree: the phase's checks would run from a tree that is not there, so every step is said unchecked."""
+    the first tree: the phase's checks would run from a tree that is not there, so every step is said unchecked —
+    but one that needs no tree (``Step.treeless``)."""
     out.write(f"== {phase}\n")
     if not checked and phase == "check":
         out.write("  after the install: every phase's checks again and the release health\n")
@@ -278,7 +284,7 @@ def run_phase(phase, phase_steps, *, run, out, err, plan=False, again=_again, ch
             out.write(f"  {step.name}: {step.manual}\n")
             _show(step.show, out)
             continue
-        if checked and run(step.check, quiet=True) == 0:
+        if (checked or step.treeless) and run(step.check, quiet=True) == 0:
             out.write(f"  ok          {step.name}\n")
             continue
         if phase == "check":

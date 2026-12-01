@@ -17,7 +17,8 @@
 #   (prereq.sh --hindsight): their vendor's apt repository is the owner's call. Network: PyPI, the PyTorch index and
 #   huggingface.co during install only.
 #   Exit 3: a step that is the owner's (a shared cluster's setting or restart), the lines above say which.
-# check: the same state, changing nothing; exit 1 with the reasons.
+# check: the same state, changing nothing; exit 1 with the reasons — one line when nothing of Hindsight's is there
+#   yet (a first install). A shared cluster's warnings are said only by a check that passes, once a run.
 # disable: the services and the backup timer stop and are disabled; the database, venv and env stay.
 set -euo pipefail
 TREE=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." >/dev/null && pwd -P)
@@ -160,7 +161,8 @@ own_cluster_conf() {
   pg_changed=1
 }
 
-# check's part of the cluster: on Hindsight's own the config file, on a shared one what it lacks (its warnings said)
+# check's part of the cluster: on Hindsight's own the config file, on a shared one what it lacks (its warnings kept
+# for check to say)
 check_cluster() {
   local foreign report line
   if ! foreign=$(foreign_databases 2>/dev/null); then
@@ -169,7 +171,7 @@ check_cluster() {
     same_conf || problems+=("$CONF: settings differ from $HS/postgresql-hindsight.conf")
   else
     report=$(shared_cluster_report)
-    say_report "$(grep '^warn:' <<< "$report" || true)" || true
+    warnings=$(grep '^warn:' <<< "$report" || true)
     while IFS= read -r line; do
       [ -z "$line" ] || problems+=("${line#need: } (a shared cluster: the owner's step)")
     done < <(grep '^need:' <<< "$report" || true)
@@ -212,8 +214,32 @@ folders_off() {
   done < <(settings_of "$1")
 }
 
+# nothing of Hindsight's own on the host yet: the venv, the env and the API's unit — a first install
+not_installed() {
+  [ ! -e "$VENV" ] && [ ! -e "$ENV" ] && [ ! -e "$UNITS/hindsight-api.service" ]
+}
+
+# "not installed" for an installed file that is not there, "differs from the code" for one that is:
+# want_file <installed> <the command that compares it>
+want_file() {
+  local path=$1
+  shift
+  if [ ! -e "$path" ]; then
+    problems+=("$path: not installed")
+  else
+    "$@" || problems+=("$path: differs from the code")
+  fi
+}
+
 problems=()
+warnings=""  # the shared cluster's "warn: …" lines, said by check once it passes
+warned=0     # install said them already
 check() {
+  # a first install's check is one line, not the list of what the install is about to make (KD-9528)
+  if not_installed; then
+    echo "hindsight: not installed yet — hindsight_setup.sh install makes it" >&2
+    exit 1
+  fi
   bash "$TREE/common/install/prereq.sh" check --hindsight >/dev/null \
     || problems+=("prerequisites not ready — the prereq lines above")
   check_cluster
@@ -247,14 +273,14 @@ check() {
   fi
   local unit
   for unit in hindsight-api.service hindsight-worker.service hindsight-backup.timer; do
-    kd_rendered_same "$HS/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    want_file "$UNITS/$unit" kd_rendered_same "$HS/$unit" "$UNITS/$unit"
     systemctl is-enabled --quiet "$unit" || problems+=("$unit is disabled")
   done
-  kd_rendered_same "$HS/hindsight-backup.service" "$UNITS/hindsight-backup.service" \
-    || problems+=("$UNITS/hindsight-backup.service: differs from the code")
-  cmp -s "$HS/hindsight-backup.sh" "$BACKUP" || problems+=("$BACKUP: differs from the code")
+  want_file "$UNITS/hindsight-backup.service" \
+    kd_rendered_same "$HS/hindsight-backup.service" "$UNITS/hindsight-backup.service"
+  want_file "$BACKUP" cmp -s "$HS/hindsight-backup.sh" "$BACKUP"
   [ -d "$DUMPS" ] || problems+=("$DUMPS: no dump directory (backup_dir in host.json)")
-  cmp -s "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES" || problems+=("$TMPFILES: differs from the code")
+  want_file "$TMPFILES" cmp -s "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES"
   local off
   while IFS= read -r off; do
     problems+=("$off — the plugin's shared folder, hindsight_setup.sh install makes it")
@@ -265,10 +291,13 @@ check() {
   else
     problems+=("hindsight-api is not running — journalctl -u hindsight-api")
   fi
+  # the shared cluster's warnings once a pass: not with the problems (the install that follows says them) and not
+  # after an install that said them (KD-9528)
   if [ ${#problems[@]} -gt 0 ]; then
     printf 'hindsight: %s\n' "${problems[@]}" >&2
     exit 1
   fi
+  [ "$warned" = 1 ] || say_report "$warnings" || true
   echo "hindsight: ok ($api, PostgreSQL $pg)"
 }
 
@@ -329,6 +358,7 @@ server_db() {
     own_cluster_conf
   else
     echo "hindsight: the cluster of PostgreSQL $pg holds other databases ($foreign): install changes none of its settings and never restarts it"
+    warned=1
     say_report "$(shared_cluster_report)" || exit 3
   fi
   locale -a | grep -qix 'en_US.utf8' || locale-gen en_US.UTF-8

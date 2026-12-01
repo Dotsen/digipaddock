@@ -102,7 +102,9 @@ bash <code>/common/install/bootstrap.sh all --overlay <overlay> --code <code>
 ```
 
 `--overlay` and `--code` are needed only until the first release tree exists; after it, every phase reads the
-release tree (`/opt/digipaddock`) and the flags are ignored. `all` runs the phases in order and stops at the first
+release tree (`/opt/digipaddock`) and the flags are ignored. A plan before the first tree lists the steps after
+`tree` unchecked — they run from the tree — except certbot's Let's Encrypt account, which it checks with the
+overlay's `cabinet_host`. `all` runs the phases in order and stops at the first
 that does not finish; fix what it names and run the command it prints. One phase at a time:
 `bootstrap.sh <phase>`. A role of `install.json` this code has no agent for, or names (`naming`) other than the
 ones the host got at its first install, stop it before anything is installed.
@@ -184,7 +186,9 @@ server started before the locale `en_US.UTF-8` the database needs was generated,
 says the owner's step — set the value in a file of its `conf.d`, restart the cluster when its other databases
 allow it, run `install` again; `bootstrap.sh` shows it as the owner's step. A small `shared_buffers` and a
 `hindsight.conf` of an earlier install (it set the zone and memory for every database) are warnings: the line
-says which settings the owner may remove. `check` reports the same, changing nothing.
+says which settings the owner may remove. `check` reports the same, changing nothing; its warnings come only with
+a check that passes, and `install` says them once, not again in its own check. On a host with nothing of Hindsight
+yet (no venv, no env, no API unit) `check` says so in one line instead of listing what `install` is about to make.
 
 To add the memory service later: set `"hindsight": true` and release the overlay, then `bootstrap.sh preflight`
 (it prints the commands for PostgreSQL with pgvector), `bootstrap.sh hindsight` and `bootstrap.sh agents`: the

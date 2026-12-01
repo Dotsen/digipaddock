@@ -128,6 +128,9 @@ case $mode in
   install)
     usermod -aG systemd-journal "$observe"
     gpasswd -d "$observe" adm >/dev/null 2>&1 || true
+    # the cabinet's group (operation.reader: whose factory operation's journal it is), as add_user.sh grants an
+    # agent: the foundation installed before this user existed, and its check wants every reader in it (KD-9528)
+    bash "$REPO/common/install/cabinet_setup.sh" grant "$observe"
     while read -r u; do
       for g in adm systemd-journal; do
         if in_group "$u" "$g"; then gpasswd -d "$u" "$g" >/dev/null; echo "host.read: $u removed from group $g"; fi

@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -268,7 +269,10 @@ def test_lets_encrypt_account_is_the_owners_step_before_the_foundation():
     steps = _steps()
     account = steps["base"][0]
     assert account.name == "Let's Encrypt account" and steps["base"][1].name == "foundation"
-    assert account.check == ("bash", f"{OPT}/common/install/board_setup.sh", "account") and account.apply == ()
+    assert account.check == ("env", "KD_HOST_JSON=/src/overlay/host/host.json", "bash",
+                             "/src/code/common/install/board_setup.sh", "account") and account.apply == ()
+    tree = _steps(where=bootstrap.Where(OPT, "", "/tmp/scratch"))["base"][0]
+    assert tree.check == ("bash", f"{OPT}/common/install/board_setup.sh", "account") and not tree.treeless
     assert "certbot register --agree-tos -m <your e-mail>" in account.manual
     run = Fake(fail=["board_setup.sh account"])
     err = io.StringIO()
@@ -279,6 +283,59 @@ def test_lets_encrypt_account_is_the_owners_step_before_the_foundation():
     rc, out, _ = _all(steps, Fake(fail=["board_setup.sh account"]), plan=True)
     assert rc == 0 and "manual      Let's Encrypt account: " in out and "certbot register" in out
     assert any(s.name == "Let's Encrypt account" for s in steps["check"])
+    check = next(s for s in steps["check"] if s.name == "Let's Encrypt account")
+    assert check.check == ("bash", f"{OPT}/common/install/board_setup.sh", "account")  # the tree's, after it
+
+
+def _first_plan(run):
+    out, err = io.StringIO(), io.StringIO()
+    rc = bootstrap.run_phases(bootstrap.PHASES, _steps(), run=run, out=out, err=err, plan=True,
+                              unchecked=bootstrap.PHASES[bootstrap.PHASES.index("tree") + 1:])
+    return rc, out.getvalue()
+
+
+def test_a_plan_before_the_first_tree_checks_the_account_from_the_overlay():
+    """KD-9528: before the first tree the plan said «manual Let's Encrypt account» on a host whose certbot has one —
+    the check ran from a tree that was not there. It needs only certbot and the overlay's cabinet_host: the plan runs
+    it from the code, and the rest after tree stays said unchecked."""
+    run = Fake()
+    rc, out = _first_plan(run)
+    assert rc == 0
+    assert "ok          Let's Encrypt account" in out and "manual      Let's Encrypt account" not in out
+    assert [c for c in run.calls if "board_setup.sh" in c] == [
+        "env KD_HOST_JSON=/src/overlay/host/host.json bash /src/code/common/install/board_setup.sh account"]
+    assert not any("stage_setup.sh" in c or "new_agent.sh" in c for c in run.calls)  # after tree: not checked
+    assert "to install  foundation" in out
+    # no account: the owner's step, said
+    rc, out = _first_plan(Fake(fail=["board_setup.sh account"]))
+    assert rc == 0 and "manual      Let's Encrypt account: " in out
+
+
+@pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="bash: Linux")
+def test_board_setup_reads_its_own_tree_and_the_named_host_json(tmp_path):
+    """board_setup.sh account from a checkout of the code reads that checkout's libraries and KD_HOST_JSON — no
+    «host/host.json is unreadable» for want of /opt/digipaddock."""
+    script = REPO / "common" / "install" / "board_setup.sh"
+    assert '\nREPO=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." >/dev/null && pwd)\n' in script.read_text(
+        encoding="utf-8")
+    # a copy of the installers and the naming module, nothing else: what it sources and reads is its own tree's
+    tree = tmp_path / "code"
+    shutil.copytree(REPO / "common" / "install", tree / "common" / "install")
+    shutil.copytree(REPO / "common" / "kd", tree / "common" / "kd", ignore=shutil.ignore_patterns("__pycache__"))
+
+    def account(host_json):
+        # the names of the fixtures: a test host may have no /etc/digipaddock/naming.json, and the copy has no
+        # repository default beside it
+        env = {"PATH": os.environ["PATH"], "KD_HOST_JSON": str(host_json),
+               "KD_NAMING_JSON": str(REPO / "common" / "tests" / "fixtures" / "host" / "naming.json")}
+        return subprocess.run(["bash", str(tree / "common" / "install" / "board_setup.sh"), "account"],
+                              capture_output=True, text=True, timeout=30, env=env)
+
+    assert "host/host.json is unreadable" in account(tmp_path / "none.json").stderr
+    proc = account(REPO / "common" / "tests" / "fixtures" / "host" / "host.json")
+    assert "host/host.json is unreadable" not in proc.stderr
+    if os.geteuid() != 0:
+        assert proc.returncode == 1 and proc.stderr == "root is required\n"
 
 
 def test_components_check_their_install_and_the_owners_parts_come_with_the_logins():

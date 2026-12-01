@@ -383,10 +383,32 @@ def test_check_reports_the_cluster_as_install_sees_it(tmp_path):
 
 @pytest.mark.skipif(BASH is None, reason="no bash")
 def test_check_warns_of_an_older_file_on_a_shared_cluster(tmp_path):
-    proc, _, conf = _cluster_run(tmp_path, "check_cluster", conf=OLD_CONF, FOREIGN="gitea")
+    proc, _, conf = _cluster_run(tmp_path, 'check_cluster; say_report "$warnings"', conf=OLD_CONF, FOREIGN="gitea")
     assert proc.returncode == 0, proc.stderr
     assert f"warning — {conf} of an earlier install sets effective_cache_size" in proc.stderr
     assert "the owner may remove those lines and reload postgresql@18-main.service" in proc.stderr
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_the_shared_clusters_warning_is_said_once_a_pass(tmp_path):
+    """KD-9528: a pass said «shared_buffers is 128MB, 256MB is advised» up to three times — the check before the
+    install, the install, the check after it. check_cluster keeps the warnings; check says them only when it
+    passes and the install did not say them already; server_db says them and marks it."""
+    proc, _, _ = _cluster_run(tmp_path, 'check_cluster; printf "kept: %s\\n" "$warnings"', FOREIGN="gitea",
+                              BUFFERS_OK="f")
+    assert proc.returncode == 0, proc.stderr
+    assert "warning" not in proc.stderr  # kept, not said
+    assert "kept: warn: shared_buffers is 128MB, 256MB is advised" in proc.stdout
+    proc, _, _ = _cluster_run(tmp_path, 'server_db; echo "warned=$warned"', FOREIGN="gitea", BUFFERS_OK="f")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.count("warning — shared_buffers is 128MB") == 1 and "warned=1" in proc.stdout
+    check = _function("check")
+    say = '[ "$warned" = 1 ] || say_report "$warnings" || true'
+    assert check.index('printf \'hindsight: %s\\n\' "${problems[@]}" >&2') < check.index(say)
+    assert check.index(say) < check.index('echo "hindsight: ok')
+    db = _function("server_db")
+    assert db.index("warned=1") < db.index('say_report "$(shared_cluster_report)" || exit 3')
+    assert "\nwarned=0" in _text() and '\nwarnings=""' in _text()
 
 
 def test_example_env_has_no_placeholder_but_secrets():
@@ -453,6 +475,43 @@ def test_check_covers_the_server():
                   'curl -fs -m 10 -o /dev/null "$HEALTH"'):
         assert piece in check, piece
     assert "\nHEALTH=http://127.0.0.1:9077/health\n" in _text() and "exit 1" in check
+
+
+def _files_run(tmp_path, call):
+    script = "\n".join([
+        "set -euo pipefail", f"VENV='{(tmp_path / 'venv').as_posix()}'", f"ENV='{(tmp_path / 'env').as_posix()}'",
+        f"UNITS='{tmp_path.as_posix()}'", "problems=()",
+        *(f"{name}() {{\n{_function(name)}\n}}" for name in ("not_installed", "want_file")), call,
+    ])
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_a_first_installs_check_is_one_line(tmp_path):
+    """KD-9528: before its first install the check printed some twenty «problems» — a unit «differs from the code»
+    that is not there, no role, no database — the list of what the install was about to make. Nothing of Hindsight's
+    own on the host is one line; a missing file is «not installed», a present one that differs «differs»."""
+    check = _function("check")
+    first = 'if not_installed; then\n    echo "hindsight: not installed yet — hindsight_setup.sh install makes it" >&2'
+    assert check.startswith("  # a first install") and first in check
+    assert check.index(first) < check.index("prereq.sh") < check.index("check_cluster")
+    assert _files_run(tmp_path, "not_installed").returncode == 0
+    for made in ("venv", "env", "hindsight-api.service"):
+        (tmp_path / made).write_text("", encoding="utf-8")
+        assert _files_run(tmp_path, "not_installed").returncode == 1, made
+        (tmp_path / made).unlink()
+    (tmp_path / "same").write_text("a", encoding="utf-8")
+    (tmp_path / "other").write_text("b", encoding="utf-8")
+    call = ('want_file "$UNITS/none" cmp -s "$UNITS/same" "$UNITS/none"; want_file "$UNITS/other" cmp -s "$UNITS/same" '
+            '"$UNITS/other"; want_file "$UNITS/same" cmp -s "$UNITS/same" "$UNITS/same"; printf "%s\\n" "${problems[@]}"')
+    proc = _files_run(tmp_path, call)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [f"{tmp_path.as_posix()}/none: not installed",
+                                        f"{tmp_path.as_posix()}/other: differs from the code"]
+    # every installed file of check says which
+    assert "differs from the code\")" not in check
+    for path in ('"$UNITS/$unit"', '"$UNITS/hindsight-backup.service"', '"$BACKUP"', '"$TMPFILES"'):
+        assert f"want_file {path}" in check, path
 
 
 def test_waiting_for_the_server_prints_no_failed_attempt():
@@ -553,7 +612,7 @@ def test_install_makes_the_shared_folders_and_check_names_one_that_is_off():
     put = 'put_plain "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES" 0644'
     # the folders are made at once (an installed host does not wait for a boot) and before the services' check
     assert install.index(put) < install.index('systemd-tmpfiles --create "$TMPFILES"')
-    assert 'cmp -s "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES" || problems+=' in check
+    assert 'want_file "$TMPFILES" cmp -s "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES"' in check
     assert 'folders_off "$HS/hindsight-plugin.tmpfiles.conf"' in check and "hindsight_setup.sh install makes it" in check
 
 

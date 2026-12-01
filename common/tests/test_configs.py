@@ -506,6 +506,21 @@ def test_host_read_setup_never_gives_an_agent_the_journal_or_adm():
         assert closed in text.split("NEVER=", 1)[1].split(")", 1)[0], closed
 
 
+def test_host_read_setup_puts_the_host_reader_into_the_cabinets_group():
+    """KD-9528: the foundation (cabinet_setup.sh) runs before the agents, whose host.read makes the host reader; the
+    foundation's check wants that reader in the cabinet's group, so every second bootstrap pass reinstalled the
+    foundation. host.read grants it itself, as add_user.sh does for an agent user."""
+    text = (COMMON / "install/host_read_setup.sh").read_text(encoding="utf-8")
+    install = text[text.index("\n  install)\n", text.rindex("\ncase $mode in")):]
+    install = install[:install.index("\n    ;;\n")]
+    grant = 'bash "$REPO/common/install/cabinet_setup.sh" grant "$observe"'
+    assert grant in install and install.index(grant) < install.index("\n    check\n")
+    cabinet = (COMMON / "install/cabinet_setup.sh").read_text(encoding="utf-8")
+    members = cabinet.split("members() {", 1)[1].split("\n}\n", 1)[0]
+    assert "u=$(kd_user observe)" in members  # the reader the foundation's check counts
+    assert 'usermod -a -G "$GROUP" "$user"' in cabinet.split("\ngrant() {", 1)[1].split("\n}\n", 1)[0]
+
+
 def test_host_read_setup_counts_the_agents_of_a_host_with_none_yet():
     """The empty-host run: the first agent's install failed on the missing agents.json. A missing registry is
     no agent yet (kd.agents), a broken one still stops the script, the agent being installed is counted."""
