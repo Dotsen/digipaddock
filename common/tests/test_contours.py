@@ -23,7 +23,7 @@ def test_missing_file_is_no_contours(tmp_path):
 
 def test_example_loads():
     found = contours.load(str(ROOT / "host" / "contours.example.json"))
-    ci = found["example-ci"]
+    ci = found["digipaddock-ci"]  # the contour projects.example.json checks in (KD-9520)
     assert ci.host == contours.LOCAL
     assert ci.exclusive is False and ci.parallel == 2
     assert len(ci.components) == 2

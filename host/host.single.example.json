@@ -8,8 +8,6 @@
   "cabinet_host": "cabinet.example.test",
   "cabinet_origin": "https://cabinet.example.test",
   "docs_dir": "/srv/example-docs",
-  "mirror_remote": "git@github.example.test:example/digipaddock.git",
-  "mirror_author": "DigiPaddock <mirror@example.test>",
   "forge_owner": "example-owner",
   "dev_email": "dev@example.test",
   "forge_dev_user": "digipaddock-dev",

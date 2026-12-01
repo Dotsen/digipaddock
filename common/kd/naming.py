@@ -29,12 +29,13 @@ HOST_JSON = os.path.join(
 )
 HOST_KEYS = (
     "stage_alias", "stage_ip", "forge_host", "forge_ssh_url", "forge_api",
-    "cabinet_host", "cabinet_origin", "docs_dir", "mirror_remote", "forge_owner", "dev_email",
+    "cabinet_host", "cabinet_origin", "docs_dir", "forge_owner", "dev_email",
     "forge_dev_user", "forge_merge_user", "forge_review_user", "forge_import_user", "owner_language",
 )
 # Host values a host.json may leave out with no default: a key it names is of its HOST_SHAPES shape, a key it leaves
 # out is not in load_host() (get() it). prod_alias — the production server; a deployment of one server has none.
-HOST_OPTIONAL = ("prod_alias",)
+# mirror_remote — the public code mirror; only the component mirror needs it (overlay.py check says so).
+HOST_OPTIONAL = ("prod_alias", "mirror_remote")
 # Host values a host.json may leave out: their default. backup_dir — where the host's own dumps go (the Hindsight
 # database), the directory a deployment's backup mirror takes. mirror_author — the author and committer of the
 # snapshot commits kd-mirror publishes ("Name <email>").

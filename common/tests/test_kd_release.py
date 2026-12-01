@@ -79,7 +79,7 @@ CODE_FILES = {"privacy-scan.json": b'{"forbidden_domains": ["example.invalid"], 
               "README": b"digipaddock\n", "common/install/forgejo_known_hosts": b"# the overlay's\n",
               **{f"common/kd/{name}": (KD / name).read_bytes()
                  for name in ("__init__.py", "naming.py", "overlay.py", "privacy_scan.py", "install_spec.py",
-                              "memory_bank.py", "egress.py", "registry.py")},
+                              "memory_bank.py", "egress.py", "registry.py", "contours.py")},
               "common/naming.default.json": (BIN.parent / "naming.default.json").read_bytes()}
 OVERLAY_FILES = {
     "host/overlay.json": b'{"schema_version": 1}',

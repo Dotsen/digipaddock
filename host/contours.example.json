@@ -1,7 +1,7 @@
 {
-  "example-ci": {
+  "digipaddock-ci": {
     "host": "local",
-    "components": ["example-app", "example-app-deploy"],
+    "components": ["digipaddock", "digipaddock-deploy"],
     "exclusive": false,
     "parallel": 2
   }

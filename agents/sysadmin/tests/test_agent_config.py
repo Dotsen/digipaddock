@@ -81,8 +81,22 @@ def test_the_instruction_renders_for_a_deployment_of_one_server():
         board_write=True, bank=agent_text.memory_bank("sysadmin"), host=host,
         include=lambda relative: (REPO / relative.replace(".md", ".single.example.md")).read_text(encoding="utf-8"))
     assert "this deployment has no production server" in text and "{{" not in text
+    assert "`example-stage` | 203.0.113.10 |" in text  # the server table is the host's own values
     for key in naming.HOST_OPTIONAL:
         assert "{{host." + key + "}}" not in ROLE_MD
+
+
+def test_the_security_playbook_of_one_server_names_no_other_server():
+    """overlay.py init's security.md (KD-9520): rules for the one server the deployment has, in its own values —
+    no production, no other nodes, the same events as the full playbook."""
+    host = naming.load_host(str(REPO / "host" / "host.single.example.json"))
+    single = agent_text.render_playbook(
+        (SYSADMIN / "playbooks/security.single.example.md").read_text(encoding="utf-8"), host)
+    for other in ("example-prod", "prod", "node-a", "node-b", "Alice", "VPN", "mysqld", "config.ini"):
+        assert other not in single, other
+    assert "example-stage" in single and "203.0.113.10" in single and "{{" not in single
+    sections = [line for line in PLAYBOOK.splitlines() if line.startswith("## ")]
+    assert sections == [line for line in single.splitlines() if line.startswith("## ")]
 
 
 def test_modes_cannot_skip_approval():

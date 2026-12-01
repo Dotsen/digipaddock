@@ -1,5 +1,6 @@
 """Module setup scripts of forge.review and git.develop (M01): the steps lifted from agent_setup.sh."""
 
+import json
 import os
 import re
 import io
@@ -285,6 +286,21 @@ def test_the_executor_fetches_one_branch_with_its_own_key_and_no_hook() -> None:
     assert "git fetch github claude/x-1" in out.getvalue()
     for bad in ("-upload-pack=x", "--upload-pack=x", "a..b", "x.lock", "a//b", "a/.b", "refs@{0}", "", "a b", "*"):
         assert forge.mirror_fetch("dev", bad, run=run, url="u", journal_path=os.devnull, out=out, err=err) == 2, bad
+
+
+def test_a_deployment_without_a_mirror_fetches_nothing(tmp_path, monkeypatch) -> None:
+    """mirror_remote is optional (KD-9520): without it kd-mirror-fetch says so and runs no git."""
+    from dev_agent import forge
+    from kd import naming
+
+    host = json.loads((COMMON.parent / "host" / "host.single.example.json").read_text(encoding="utf-8"))
+    (tmp_path / "host.json").write_text(json.dumps(host), encoding="utf-8")
+    monkeypatch.setenv("KD_HOST_JSON", str(tmp_path / "host.json"))
+    assert "mirror_remote" not in naming.load_host()
+    calls, err = [], io.StringIO()
+    rc = forge.mirror_fetch("dev", "main", run=lambda *a, **k: calls.append(a), journal_path=os.devnull,
+                            out=io.StringIO(), err=err)
+    assert (rc, calls) == (1, []) and "no code mirror" in err.getvalue()
 
 
 def test_venv_matches_agent_launch() -> None:

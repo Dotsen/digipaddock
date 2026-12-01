@@ -70,7 +70,8 @@ host and nothing runs them.
 The code repository ships `*.example.*` stand-ins for the `host/` files and the sysadmin's files
 (inventory, servers, security playbook) — a deployment with production, an application and several servers — and
 `*.single.example.*` for a deployment of one server, the factory's own host, without production or an application
-with a database (`host.json`, the inventory, the monitor's config, the operations catalog, `servers.md`); the
+with a database (`host.json`, `install.json`, the inventory, the monitor's config, the operations catalog,
+`servers.md`, the security playbook); the
 closed scanner's list starts from
 `host/private_scan.example.json`. The closed scanner itself is code (`common/kd/private_scan.py`);
 an older overlay's `scripts/private_scan.py` is no longer an overlay path, and a release tool that
@@ -132,7 +133,7 @@ reads as empty in the shell, and no repository file refers to it as a token.
 | `cabinet_host` | host name of the cabinet (web board) | `cabinet.example.test` |
 | `cabinet_origin` | its origin | `https://cabinet.example.test` |
 | `docs_dir` | directory of the product documentation agents read | `/srv/example-docs` |
-| `mirror_remote` | push URL of the public mirror | `git@github.example.test:example/digipaddock.git` |
+| `mirror_remote` | push URL of the public mirror; optional — required only with the component `mirror` of `install.json` (`overlay.py check` says so), and `kd-mirror-fetch` without it fetches nothing | `git@github.example.test:example/digipaddock.git` |
 | `dev_email` | commit e-mail of the developer agent's forge account | `dev@example.test` |
 | `forge_owner` | the owner's forge account: the only approver and pusher of protected `main` | `example-owner` |
 | `forge_dev_user`, `forge_merge_user`, `forge_review_user`, `forge_import_user` | forge accounts of the developer agent, of merges, of approvals from the cabinet, of pull requests imported from GitHub; their token files are named after them | `example-dev` |
@@ -148,15 +149,26 @@ See `host/host.example.json` (with production) and `host/host.single.example.jso
 The smallest deployment is the factory's own host alone: no production server and no application with a database.
 `overlay.py init` writes it — the `*.single.example.*` files where there is one:
 
-- `host/host.json` without `prod_alias`;
+- `host/host.json` without `prod_alias` and without the mirror (`mirror_remote`, `mirror_author`);
+- `host/install.json` without the component `mirror`;
+- `host/contours.json` with the contour `digipaddock-ci` that `host/projects.json` checks its two repositories in;
 - `agents/sysadmin/inventory.json` with `home` and its one server, no `prod`;
 - `agents/sysadmin/monitor/config.json` without `heartbeat`, `mysql`, `backup` and `monitoring`, every server list
   naming the home server only;
 - `agents/sysadmin/operations.json` with the home server's units and no `apps`;
-- `agents/sysadmin/servers.md` — a table of one server.
+- `agents/sysadmin/servers.md` — a table of one server, and `agents/sysadmin/playbooks/security.md` — the security
+  rules of that one server; both name it through `{{host.stage_alias}}` and `{{host.stage_ip}}`.
 
-Production or an application added later is a key and a section added to these files (the `*.example.*` files show
-them); nothing else changes.
+It writes none of the deployment's own rules: no `host/egress.json` (no probe exits), `host/sysadmin_rules.json`,
+`host/protected.json` or `host/gate_forbidden.json` — each optional, no file is none of them.
+
+What stays the deployment's to fill in: `host/host.json` (its hosts, forge and accounts), the inventory's server and
+address, `host/private_scan.json` (its own names), `common/install/forgejo_known_hosts`, and — when the server's
+alias is not `example-stage` — that alias in `agents/sysadmin/operations.json` and the monitor's config too. With
+those `overlay.py check` passes.
+
+Production, an application or the mirror added later is a key and a section added to these files (the `*.example.*`
+files show them); nothing else changes.
 
 ## `host/install.json` and `host/projects.json`
 
@@ -179,8 +191,12 @@ What `bootstrap.sh` installs ([install.md](install.md)); optional for an overlay
   with the word `deploy` (the owner types nothing), `"skip_tests": true` says the workflow takes the boolean input `skip_tests`; both only with
   `"manual": true`. The deploys reader reads it from the
   release tree at every run, so a change is live after the release, with no reinstall.
+- A project whose `repo.checks.contour` names a contour checks in it: `host/contours.json` must have that contour,
+  and the contour must list the project in its `components` — otherwise the cabinet refuses every check of it, and
+  `overlay.py check` says so. The component `mirror` needs `mirror_remote` in `host.json`.
 
-See `host/install.example.json` and `host/projects.example.json`.
+See `host/install.example.json`, `host/install.single.example.json`, `host/projects.example.json` and
+`host/contours.example.json`.
 
 ## `host/allowed_signers`
 
@@ -198,7 +214,8 @@ python3 -I common/kd/overlay.py check <dir>   # what a release would refuse, bef
 hosts, the closed scanner's list (`host/private_scan.json`), and a list still holding the example's literals
 (the code tree's own example names them, so every release would be refused); a file of an allowed path that is not
 data (an executable, a script) is an error. `init` writes every file that has an example (the `host/` files, the
-sysadmin's) under its overlay name — its one-server variant where there is one — and lists the rest. `bootstrap.sh check` runs the same `check` on the release tree.
+sysadmin's) under its overlay name — its one-server variant where there is one, none of the deployment's own
+rules — and lists the rest. `bootstrap.sh check` runs the same `check` on the release tree.
 
 ## Compatibility
 

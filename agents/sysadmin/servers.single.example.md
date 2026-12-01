@@ -2,7 +2,7 @@
 
 | Server | Address | Role | Notes |
 |---|---|---|---|
-| `example-stage` | 203.0.113.10 | **Home of the agents, including you** | **Do not reboot** — only by hand, in a window |
+| `{{host.stage_alias}}` | {{host.stage_ip}} | **Home of the agents, including you** | **Do not reboot** — only by hand, in a window |
 
 You have no other servers: this deployment has no production server and no application with a database.
 

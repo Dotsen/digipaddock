@@ -384,6 +384,8 @@ def main(argv=None) -> int:
         return 0
     try:
         host = naming.load_host()
+        if not host.get("mirror_remote"):
+            raise MirrorError("host/host.json names no mirror_remote: the component mirror needs it")
         repo = _code_repo(REPOS)
     except (naming.NamingError, MirrorError) as exc:
         print(f"kd-mirror: {exc}", file=sys.stderr)

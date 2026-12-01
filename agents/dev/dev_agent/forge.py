@@ -1205,7 +1205,9 @@ def mirror_fetch(agent: str, branch: str, *, run=subprocess.run, copy: str = MIR
         print(f"⛔ kd-mirror-fetch: not a branch name: {branch[:80]}", file=err)
         return 2
     try:
-        url = url or naming.load_host()["mirror_remote"]
+        url = url or naming.load_host().get("mirror_remote")
+        if not url:
+            raise naming.NamingError("this deployment has no code mirror (host value mirror_remote)")
     except naming.NamingError as exc:
         print(f"⛔ kd-mirror-fetch: {exc}", file=err)
         return 1

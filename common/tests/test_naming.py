@@ -312,6 +312,23 @@ def test_a_host_without_production_loads_and_says_so(monkeypatch, tmp_path):
         naming.load_host(str(tmp_path / "null.json"))
 
 
+def test_a_host_without_a_mirror_loads(tmp_path):
+    """mirror_remote is optional (KD-9520): a deployment without the component mirror names no mirror — load_host
+    leaves it out, mirror_host derives to nothing, mirror_author keeps its default; the one-server example has none."""
+    data = json.loads((ROOT / "common/tests/fixtures/host/host.json").read_text("utf-8"))
+    del data["mirror_remote"]
+    data.pop("mirror_author", None)
+    path = tmp_path / "host.json"
+    path.write_text(json.dumps(data))
+    loaded = naming.load_host(str(path))
+    assert "mirror_remote" not in loaded and loaded["mirror_host"] is None
+    assert loaded["mirror_author"] == naming.HOST_DEFAULTS["mirror_author"]
+    single = json.loads((ROOT / "host/host.single.example.json").read_text("utf-8"))
+    assert "mirror_remote" not in single and "mirror_author" not in single
+    with pytest.raises(naming.NamingError, match="no value for host key 'mirror_remote'"):
+        naming.render("@host:mirror_remote@", host=loaded)
+
+
 def test_host_json_follows_env(monkeypatch, tmp_path):
     data = json.loads((ROOT / "common/tests/fixtures/host/host.json").read_text("utf-8"))
     data["stage_alias"] = "other-stage"

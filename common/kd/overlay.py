@@ -14,9 +14,11 @@ on stdout). An overlay carries data only: no executable file, no script, nothing
 An overlay's own check and a new overlay, from a code tree:
     python3 -I common/kd/overlay.py check <overlay dir>   exit 0 "overlay: ok", 3 — one error per line
     python3 -I common/kd/overlay.py init <dir>            host/*.example.json -> <dir>/host/*.json, kept if present
-                                                          (a one-server deployment: *.single.example.* where present)
+                                                          (a one-server deployment: *.single.example.* where present,
+                                                          no probe exits and no application rules)
 host/install.json and host/projects.json (kd.install_spec), when the overlay has them, are checked against the
-roles of the code tree that runs the check; check also names the files a release needs that neither the overlay nor
+roles of the code tree that runs the check, the projects' checks against host/contours.json and the component
+mirror against host.json's mirror_remote; check also names the files a release needs that neither the overlay nor
 that code tree carries (release_needs: the forge's known hosts, the closed scanner's list, the sysadmin's).
 """
 
@@ -31,7 +33,7 @@ from pathlib import Path, PurePosixPath
 
 if __package__ in (None, ""):  # run as a script: python3 -I common/kd/overlay.py check|init
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kd import egress, install_spec, naming  # noqa: E402
+from kd import contours, egress, install_spec, naming  # noqa: E402
 from kd.privacy_scan import SECRET_PATTERNS  # noqa: E402
 
 # The overlay is private: a public key (the forge's known_hosts) is its data; only real secrets are refused.
@@ -178,19 +180,55 @@ def _host_errors(root):
 
 
 def _install_errors(root):
-    """install.json and projects.json, when present: valid, roles of this code tree, projects routed to them."""
+    """install.json and projects.json, when present: valid, roles of this code tree, projects routed to them; the
+    component mirror with a mirror to publish to; a project's checks in a contour of contours.json that covers it."""
     errors, roles = [], None
     install, projects = root / "host" / "install.json", root / "host" / "projects.json"
     if install.is_file():
         try:
-            roles = install_spec.load_install(install, known_roles=install_spec.known_roles()).roles
+            spec = install_spec.load_install(install, known_roles=install_spec.known_roles())
+            roles = spec.roles
+            if "mirror" in spec.components and not _host_value(root, "mirror_remote"):
+                errors.append("host/host.json: mirror_remote — the component mirror of host/install.json publishes "
+                              "to it")
         except install_spec.InstallSpecError as exc:
             errors.append("host/install.json: {}".format(str(exc).split(": ", 1)[-1]))
     if projects.is_file():
         try:
-            install_spec.load_projects(projects, roles=roles)
+            found = install_spec.load_projects(projects, roles=roles)
         except install_spec.InstallSpecError as exc:
             errors.append("host/projects.json: {}".format(str(exc).split(": ", 1)[-1]))
+        else:
+            errors += _contour_errors(root, found)
+    return errors
+
+
+def _host_value(root, key):
+    """host.json's value of ``key``, None when the file or the key is missing (its errors are _host_errors')."""
+    try:
+        return naming.load_host(str(root / "host" / "host.json")).get(key)
+    except naming.NamingError:
+        return None
+
+
+def _contour_errors(root, projects):
+    """Each project whose repository is checked (checks.contour) checks in a contour of contours.json that lists
+    it: the cabinet refuses every dev.check of it otherwise."""
+    try:
+        found = contours.load(str(root / "host" / "contours.json"))
+    except contours.ContourError as exc:
+        return ["host/contours.json: {}".format(str(exc).split(": ", 1)[-1])]
+    errors = []
+    for pid, project in sorted(projects.items()):
+        name = ((project.repo or {}).get("checks") or {}).get("contour")
+        if not name:
+            continue
+        if name not in found:
+            errors.append("host/projects.json: {}: checks.contour {} is no contour of host/contours.json".format(
+                pid, name))
+        elif pid not in found[name].components:
+            errors.append("host/projects.json: {}: the contour {} does not list it in its components".format(
+                pid, name))
     return errors
 
 
@@ -337,6 +375,10 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "host"
 
 
 SINGLE = ".single"  # <name>.single.example.<ext>: the file of a one-server deployment, init's choice over the example
+# Examples a one-server deployment starts without (KD-9520): the probe exits (the component egress) and the rules of
+# an application on managed servers. Each is optional — no file, none of them.
+NOT_FOR_ONE_SERVER = ("host/egress.json", "host/gate_forbidden.json", "host/protected.json",
+                      "host/sysadmin_rules.json")
 
 
 def _one_server(example):
@@ -348,10 +390,11 @@ def _one_server(example):
 
 def _examples():
     """(overlay path, its example in this code tree): host/*.example.json and every ALLOWED file with one —
-    the one-server variant where there is one."""
+    the one-server variant where there is one, none of NOT_FOR_ONE_SERVER."""
     for example in sorted(EXAMPLES.glob("*.example.json")):
-        if not example.name.endswith(SINGLE + ".example.json"):
-            yield "host/" + example.name.replace(".example.json", ".json"), _one_server(example)
+        rel = "host/" + example.name.replace(".example.json", ".json")
+        if not example.name.endswith(SINGLE + ".example.json") and rel not in NOT_FOR_ONE_SERVER:
+            yield rel, _one_server(example)
     for rel in ALLOWED:
         suffix = PurePosixPath(rel).suffix
         example = CODE / (rel[:-len(suffix)] + ".example" + suffix) if suffix else None

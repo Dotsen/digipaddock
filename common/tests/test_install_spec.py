@@ -105,7 +105,7 @@ RELEASE_FILES = ("agents/sysadmin/inventory.json", "agents/sysadmin/monitor/conf
 def _overlay_tree(tmp_path, release=True):
     tree = tmp_path / "overlay"
     (tree / "host").mkdir(parents=True)
-    for name in ("host", "overlay", "install", "projects"):
+    for name in ("host", "overlay", "install", "projects", "contours"):
         shutil.copy(HOST / "{}.example.json".format(name), tree / "host" / "{}.json".format(name))
     for rel in RELEASE_FILES if release else ():
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -150,6 +150,43 @@ def test_check_overlay_reads_install_and_projects(tmp_path):
     assert any(e.startswith("host/projects.json") for e in overlay.check_overlay(tree))
 
 
+def _rewrite(path, change):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_check_overlay_wants_the_contour_a_project_checks_in(tmp_path):
+    """A project's checks.contour names a contour of contours.json that covers the project (KD-9520): otherwise
+    every dev.check of it is refused — check says so before a release."""
+    tree = _overlay_tree(tmp_path)
+    contours, projects = tree / "host" / "contours.json", tree / "host" / "projects.json"
+    assert overlay.check_overlay(tree) == []
+    _rewrite(projects, lambda d: d["projects"]["digipaddock"]["repo"]["checks"].update(contour="ghost-ci"))
+    assert overlay.check_overlay(tree) == [
+        "host/projects.json: digipaddock: checks.contour ghost-ci is no contour of host/contours.json"]
+    _rewrite(projects, lambda d: d["projects"]["digipaddock"]["repo"]["checks"].update(contour="digipaddock-ci"))
+    _rewrite(contours, lambda d: d["digipaddock-ci"].update(components=["digipaddock-deploy"]))
+    assert overlay.check_overlay(tree) == [
+        "host/projects.json: digipaddock: the contour digipaddock-ci does not list it in its components"]
+    contours.unlink()
+    assert overlay.check_overlay(tree) == [
+        "host/projects.json: digipaddock: checks.contour digipaddock-ci is no contour of host/contours.json"]
+    contours.write_text("{", encoding="utf-8")
+    assert any(e.startswith("host/contours.json: ") for e in overlay.check_overlay(tree))
+
+
+def test_check_overlay_wants_the_mirror_only_with_the_component(tmp_path):
+    """mirror_remote is optional (KD-9520); the component mirror publishes to it, so with it the key is required."""
+    tree = _overlay_tree(tmp_path)
+    host, install = tree / "host" / "host.json", tree / "host" / "install.json"
+    _rewrite(host, lambda d: [d.pop("mirror_remote"), d.pop("mirror_author")])
+    assert overlay.check_overlay(tree) == [
+        "host/host.json: mirror_remote — the component mirror of host/install.json publishes to it"]
+    _rewrite(install, lambda d: d["components"].remove("mirror"))
+    assert overlay.check_overlay(tree) == []
+
+
 def test_an_overlay_without_install_json_stays_valid(tmp_path):
     tree = _overlay_tree(tmp_path)
     (tree / "host" / "install.json").unlink()
@@ -166,11 +203,16 @@ def test_overlay_init_starts_the_sysadmins_files_from_their_examples(tmp_path):
                          ("agents/sysadmin/inventory.json", "agents/sysadmin/inventory.single.example.json"),
                          ("agents/sysadmin/monitor/config.json", "agents/sysadmin/monitor/config.single.example.json"),
                          ("agents/sysadmin/operations.json", "agents/sysadmin/operations.single.example.json"),
-                         ("agents/sysadmin/playbooks/security.md", "agents/sysadmin/playbooks/security.example.md"),
+                         ("agents/sysadmin/playbooks/security.md",
+                          "agents/sysadmin/playbooks/security.single.example.md"),
                          ("agents/sysadmin/servers.md", "agents/sysadmin/servers.single.example.md"),
                          ("host/private_scan.json", "host/private_scan.example.json"),
-                         ("host/install.json", "host/install.example.json")):
+                         ("host/install.json", "host/install.single.example.json"),
+                         ("host/contours.json", "host/contours.example.json"),
+                         ("host/projects.json", "host/projects.example.json")):
         assert (target / rel).read_bytes() == (REPO / example).read_bytes(), rel
+    for rel in overlay.NOT_FOR_ONE_SERVER:  # the application's and the probe exits' data: none to start with
+        assert not (target / rel).exists(), rel
     check = _cli("check", str(target))
     missing = sorted(line.split()[1] for line in check.stdout.splitlines() if line.startswith("missing:"))
     assert missing == ["common/install/forgejo_known_hosts"]
@@ -181,16 +223,50 @@ def test_overlay_init_starts_the_sysadmins_files_from_their_examples(tmp_path):
 
 
 def test_the_one_server_variants_are_their_examples_without_production_and_the_application():
-    """host.json: the example without prod_alias; the monitor's config: the example's keys without the product's
-    sections — the variants cannot drift from the examples they stand for."""
+    """host.json: the example without prod_alias and the mirror; install.json: the example without the component
+    mirror; the monitor's config: the example's keys without the product's sections — the variants cannot drift
+    from the examples they stand for."""
     host = json.loads((HOST / "host.example.json").read_text(encoding="utf-8"))
-    del host["prod_alias"]
+    for key in ("prod_alias", "mirror_remote", "mirror_author"):
+        del host[key]
     assert json.loads((HOST / "host.single.example.json").read_text(encoding="utf-8")) == host
+    install = json.loads((HOST / "install.example.json").read_text(encoding="utf-8"))
+    install["components"].remove("mirror")
+    assert json.loads((HOST / "install.single.example.json").read_text(encoding="utf-8")) == install
     monitor = REPO / "agents" / "sysadmin" / "monitor"
     full = json.loads((monitor / "config.example.json").read_text(encoding="utf-8"))
     single = json.loads((monitor / "config.single.example.json").read_text(encoding="utf-8"))
     assert set(full) - set(single) == {"heartbeat", "mysql", "backup", "monitoring"} and set(single) <= set(full)
     assert set(single["security"]) == set(full["security"])
+
+
+EXAMPLE_LEFTOVERS = ("example.test", "example-prod", "node-a", "node-b", "shop", "marketx", "/opt/app", "app_keys",
+                     "example-app", "Alice")
+
+
+def test_init_with_the_hosts_own_values_is_a_whole_overlay_of_one_server(tmp_path):
+    """KD-9520: init's output with only the host's values replaced — host.json, the inventory, the closed scanner's
+    list, the forge's host key — passes check and carries neither the example's domains nor production, other
+    servers or an application."""
+    target = tmp_path / "new"
+    assert _cli("init", str(target)).returncode == 0
+
+    def ours(text):
+        return text.replace("example.test", "acme.test").replace("example-owner", "acme")
+
+    for rel in ("host/host.json", "agents/sysadmin/inventory.json"):
+        (target / rel).write_text(ours((target / rel).read_text(encoding="utf-8")), encoding="utf-8")
+    (target / "host" / "private_scan.json").write_text('{"literals": ["acme"]}', encoding="utf-8")
+    (target / "common" / "install").mkdir(parents=True)
+    (target / "common" / "install" / "forgejo_known_hosts").write_text("forge.acme.test ssh-ed25519 AAAA\n",
+                                                                         encoding="utf-8")
+    check = _cli("check", str(target))
+    assert (check.returncode, check.stdout) == (0, "overlay: ok\n"), check.stdout
+    for path in target.rglob("*"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            for leftover in EXAMPLE_LEFTOVERS:
+                assert leftover not in text, (path.relative_to(target).as_posix(), leftover)
 
 
 def test_overlay_check_refuses_the_example_scanners_list(tmp_path):
@@ -229,9 +305,10 @@ def test_overlay_init_keeps_existing_files(tmp_path):
     out = _cli("init", str(target))
     assert out.returncode == 0, out.stderr
     assert (target / "host" / "host.json").read_text(encoding="utf-8") == "mine\n"
-    for name in ("overlay", "install", "projects", "contours"):
+    for name, example in (("overlay", "overlay"), ("install", "install.single"), ("projects", "projects"),
+                          ("contours", "contours")):
         assert (target / "host" / "{}.json".format(name)).read_text(encoding="utf-8") == \
-            (HOST / "{}.example.json".format(name)).read_text(encoding="utf-8")
+            (HOST / "{}.example.json".format(example)).read_text(encoding="utf-8")
     assert "host/host.json" in out.stdout  # kept, said so
 
 
