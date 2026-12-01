@@ -171,6 +171,21 @@ check` lists it as missing): the settings the env lacks are appended, a value it
 do the server and its worker restart. The same run makes the plugin's shared temp folders root's and open to
 every agent ([hindsight-settings.md](hindsight-settings.md)).
 
+PostgreSQL is one server, a cluster, and other services' databases may live in it. Hindsight's own settings go
+to its role `hindsight` (`ALTER ROLE hindsight SET`): `timezone = UTC` (its engine counts days in UTC), `work_mem`,
+`maintenance_work_mem`, `effective_cache_size`, `log_min_duration_statement` and the vector index's settings —
+they reach only its connections. Of the cluster it needs `max_connections` of at least 220 (two pools of 100 and a
+reserve) and advises `shared_buffers` of 256MB. A cluster with no database but `postgres`, `template0`,
+`template1` and `hindsight` is its own: `hindsight_setup.sh install` writes
+`/etc/postgresql/<version>/main/conf.d/hindsight.conf` (those two and the cluster's `timezone`, `log_timezone`),
+reloads the cluster and restarts it only when a setting needs it. A cluster with another service's database is
+shared: `install` never writes its config and never restarts it. When its `max_connections` is short, or its
+server started before the locale `en_US.UTF-8` the database needs was generated, `install` stops with exit 3 and
+says the owner's step — set the value in a file of its `conf.d`, restart the cluster when its other databases
+allow it, run `install` again; `bootstrap.sh` shows it as the owner's step. A small `shared_buffers` and a
+`hindsight.conf` of an earlier install (it set the zone and memory for every database) are warnings: the line
+says which settings the owner may remove. `check` reports the same, changing nothing.
+
 To add the memory service later: set `"hindsight": true` and release the overlay, then `bootstrap.sh preflight`
 (it prints the commands for PostgreSQL with pgvector), `bootstrap.sh hindsight` and `bootstrap.sh agents`: the
 agents' installed instructions no longer match, so each is reinstalled with the plugin and the Memory section.

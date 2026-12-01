@@ -9,9 +9,9 @@ HS = Path(__file__).resolve().parent.parent / "hindsight"
 
 def test_postgres_conf_values():
     text = (HS / "postgresql-hindsight.conf").read_text(encoding="utf-8")
-    for line in ("max_connections = 220", "shared_buffers = 256MB", "timezone = 'UTC'", "log_timezone = 'UTC'",
-                 "log_min_duration_statement = 2000"):
+    for line in ("max_connections = 220", "shared_buffers = 256MB", "timezone = 'UTC'", "log_timezone = 'UTC'"):
         assert line in text, line
+    assert "log_min_duration_statement" not in text and "work_mem" not in text  # the role's (KD-9521)
     assert "listen_addresses" not in text  # stays localhost by default
 
 

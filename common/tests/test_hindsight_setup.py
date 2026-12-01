@@ -14,6 +14,10 @@ HS = REPO / "common" / "hindsight"
 BASH = next((c for c in (r"C:\Program Files\Git\bin\bash.exe", shutil.which("bash")) if c and Path(c).exists()), None)
 
 
+RESTART_HINDSIGHT = ('[ "$env_added" = 0 ] && [ "$pg_changed" = 0 ] '
+                     '|| systemctl restart hindsight-api.service hindsight-worker.service')
+
+
 def _text():
     return SCRIPT.read_text(encoding="utf-8")
 
@@ -34,6 +38,12 @@ def test_usage(args):
     assert proc.returncode == 2 and "usage: hindsight_setup.sh install|check|disable" in proc.stderr
 
 
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_the_whole_script_parses():
+    proc = subprocess.run([BASH, "-n", SCRIPT.as_posix()], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_usage_and_root_only():
     text = _text()
     root = text.index('[ "$(id -u)" = 0 ] || { echo "root is required" >&2; exit 1; }')
@@ -45,16 +55,16 @@ def test_install_keeps_an_existing_server():
     # the password, the tenant key and the venv are made once: a server that has them keeps them
     assert '[ -x "$VENV/bin/hindsight-api" ] || make_venv' in install
     assert '[ -f "$ENV" ] || write_env' in install
-    # its one restart is for an env that just got new settings (test_install_restarts_nothing_on_an_installed_server)
-    install = install.replace('[ "$env_added" = 0 ] || systemctl restart hindsight-api.service hindsight-worker.service', "")
+    # its one restart is for new env or role settings (test_install_restarts_nothing_on_an_installed_server)
+    install = install.replace(RESTART_HINDSIGHT, "")
     for act in ("openssl rand", "python3 -m venv", "CREATE ROLE", "CREATE DATABASE", "systemctl restart"):
         assert act not in install, act
     assert "python3 -m venv" in _function("make_venv") and "openssl rand" in _function("write_env")
     db = _function("server_db")
     for act in ("CREATE ROLE", "CREATE DATABASE"):
         assert act in db, act
-    # the cluster restarts only for a config that differs (or a locale it cannot see yet, below)
-    assert re.search(r'if ! same_conf; then\n[^\n]*\n\s+systemctl restart', db)
+    # the cluster is written only when the config differs (the runs below: KD-9521)
+    assert _function("own_cluster_conf").startswith("  same_conf && return 0\n")
     # settings, not bytes: a header comment of an older tree restarts nothing
     assert "grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$'" in _function("settings_of")
     # the role is there before the env sets its password
@@ -67,7 +77,8 @@ def test_a_server_older_than_the_locale_restarts_before_the_database():
     still to be made restarts it: a live server whose locales an OS update regenerated keeps running."""
     db = _function("server_db")
     block = db[db.index("pg_database where datname = 'hindsight'"):db.index("CREATE DATABASE")]
-    assert re.search(r'locale_newer_than_server && systemctl restart "postgresql@\$pg-main\.service"', block)
+    assert "if locale_newer_than_server; then" in block
+    assert 'systemctl restart "postgresql@$pg-main.service"' in block  # on its own cluster only (the runs below)
     newer = _function("locale_newer_than_server")
     assert "pg_postmaster_start_time()" in newer and "/usr/lib/locale/locale-archive" in newer
     assert 'stat -c %Y' in newer
@@ -89,9 +100,10 @@ def test_install_restarts_nothing_on_an_installed_server():
     install = _function("install_all")
     assert "systemctl enable --now hindsight-api.service hindsight-worker.service hindsight-backup.timer" in install
     assert "daemon-reload" in install
-    # the one restart: an env that just got the example's new settings (a running server reads it at start)
+    # the one restart: an env that just got the example's new settings (a running server reads it at start) or
+    # PostgreSQL settings just changed (the pools' connections take the role's at connect)
     restarts = [line.strip() for line in install.splitlines() if "restart" in line and not line.strip().startswith("#")]
-    assert restarts == ['[ "$env_added" = 0 ] || systemctl restart hindsight-api.service hindsight-worker.service']
+    assert restarts == [RESTART_HINDSIGHT]
     assert install.index("add_env_settings && env_added=1") < install.index("systemctl enable --now")
     assert install.index('[ -f "$ENV" ] || write_env') < install.index("add_env_settings")
     # units and the backup script are written only when they differ
@@ -182,12 +194,199 @@ def test_the_password_never_rides_argv():
             assert re.search(r"printf .*PASSWORD.*\| *psql_root", line), line
 
 
+def _role_settings():
+    return re.search(r"^ROLE_SETTINGS=\(([^)]*)\)", _text(), re.M).group(1).split()
+
+
 def test_role_settings_as_on_the_live_server():
+    """KD-9521: what reaches only Hindsight's connections is its role's — the cluster's config keeps only what a role
+    cannot carry (the connection limit, the shared memory) and the zone its own cluster logs in."""
+    assert _role_settings() == ["hnsw.ef_search=200", "hnsw.iterative_scan=strict_order", "hnsw.max_scan_tuples=4000",
+                                "statement_timeout=600s", "pg_trgm.similarity_threshold=0.15", "timezone=UTC",
+                                "work_mem=8MB", "maintenance_work_mem=256MB", "effective_cache_size=1GB",
+                                "log_min_duration_statement=2000"]
+    conf = (HS / "postgresql-hindsight.conf").read_text(encoding="utf-8")
+    names = [line.split("=")[0].strip() for line in conf.splitlines() if line.strip() and not line.startswith("#")]
+    assert names == ["max_connections", "shared_buffers", "timezone", "log_timezone"]
+    assert "ALTER ROLE hindsight SET ${setting%%=*} = '${setting#*=}'" in _function("set_role_settings")
     fresh = _function("server_db")
-    for setting in ("hnsw.ef_search = 200", "hnsw.iterative_scan = strict_order", "hnsw.max_scan_tuples = 4000",
-                    "statement_timeout = '600s'", "pg_trgm.similarity_threshold = 0.15"):
-        assert f"ALTER ROLE hindsight SET {setting}" in fresh, setting
     assert "CREATE EXTENSION IF NOT EXISTS vector" in fresh and "CREATE EXTENSION IF NOT EXISTS pg_trgm" in fresh
+    assert fresh.rstrip().endswith("set_role_settings")
+
+
+# server_db and check_cluster of the script over fake runuser/psql/systemctl/install: a cluster described by the
+# variables below, every call written to a log
+CLUSTER_FUNCTIONS = ("settings_of", "same_conf", "conf_value", "foreign_databases", "shared_cluster_report",
+                     "say_report", "role_settings_missing", "set_role_settings", "reload_cluster", "own_cluster_conf",
+                     "check_cluster", "server_db")
+FAKES = r'''
+runuser() { shift 3; "$@"; }
+psql() {
+  local sql=""
+  while [ $# -gt 0 ]; do case $1 in -c) sql+="$2;"; shift 2 ;; *) shift ;; esac; done
+  sql=$(tr -s '[:space:]' ' ' <<< "$sql")
+  echo "psql $sql" >> "$LOG"
+  case $sql in
+    *"datname not in"*) [ "$DOWN" = 0 ] || return 2; echo "$FOREIGN" ;;
+    *"pg_database where datname = 'hindsight'"*) echo "$DB" ;;
+    *"pg_roles where rolname = 'hindsight'"*) echo 1 ;;
+    *"current_setting('max_connections')"*) echo "$MAXCONN" ;;
+    *"pg_size_bytes"*) echo "$BUFFERS_OK" ;;
+    *"show shared_buffers"*) echo 128MB ;;
+    *"pg_conf_load_time"*) grep -c 'systemctl reload' "$LOG" || true ;;
+    *"pending_restart"*) echo "$PENDING" ;;
+    *"pg_db_role_setting"*) echo "$ROLE" ;;
+  esac
+}
+systemctl() { echo "systemctl $*" >> "$LOG"; }
+install() { echo "install $*" >> "$LOG"; cp "${@: -2:1}" "${@: -1}"; }
+locale() { echo en_US.utf8; }
+sleep() { :; }
+locale_newer_than_server() { [ "$LOCALE_NEWER" = 1 ]; }
+'''
+ALL_ROLE = ("hnsw.ef_search=200 hnsw.iterative_scan=strict_order hnsw.max_scan_tuples=4000 statement_timeout=600s "
+            "pg_trgm.similarity_threshold=0.15 TimeZone=UTC work_mem=8MB maintenance_work_mem=256MB "
+            "effective_cache_size=1GB log_min_duration_statement=2000")
+
+
+def _cluster_run(tmp_path, call, conf=None, **cluster):
+    state = {"FOREIGN": "", "DOWN": "0", "DB": "1", "MAXCONN": "220", "BUFFERS_OK": "t", "PENDING": "0",
+             "ROLE": ALL_ROLE, "LOCALE_NEWER": "0", **cluster}
+    log, conf_path = tmp_path / "log", tmp_path / "hindsight.conf"
+    log.write_text("", encoding="utf-8")
+    if conf is not None:
+        conf_path.write_text(conf, encoding="utf-8")
+    functions = [f"{name}() {{\n{_function(name)}\n}}" for name in CLUSTER_FUNCTIONS]
+    script = "\n".join([
+        "set -euo pipefail", f"HS='{HS.as_posix()}'", f"CONF='{conf_path.as_posix()}'", f"LOG='{log.as_posix()}'",
+        "pg=18", *(f"{k}='{v}'" for k, v in state.items()),
+        'psql_root() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"; }',
+        'ask() { runuser -u postgres -- psql -X -Atq "$@" 2>/dev/null || true; }',
+        f"ROLE_SETTINGS=({' '.join(_role_settings())})", "pg_changed=0", "problems=()",
+        FAKES, *functions, call,
+    ])
+    proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
+    calls = log.read_text(encoding="utf-8").splitlines()
+    return proc, calls, conf_path
+
+
+def _cluster_calls(calls):
+    return [c for c in calls if c.startswith(("systemctl", "install"))]
+
+
+OLD_CONF = ("max_connections = 220\nshared_buffers = 256MB\neffective_cache_size = 1GB\nmaintenance_work_mem = 256MB\n"
+            "work_mem = 8MB\ntimezone = 'UTC'\nlog_timezone = 'UTC'\nlog_min_duration_statement = 2000\n")
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_a_shared_cluster_is_neither_written_nor_restarted(tmp_path):
+    """KD-9521: a cluster with another service's database keeps its config and its connections; Hindsight's own
+    settings go to its role."""
+    proc, calls, conf = _cluster_run(tmp_path, 'server_db; echo "pg_changed=$pg_changed"', conf=OLD_CONF,
+                                     FOREIGN="gitea", ROLE="hnsw.ef_search=200")
+    assert proc.returncode == 0, proc.stderr
+    assert _cluster_calls(calls) == []  # no conf.d file, no reload, no restart
+    assert conf.read_text(encoding="utf-8") == OLD_CONF
+    assert "holds other databases (gitea)" in proc.stdout and "pg_changed=1" in proc.stdout
+    # the older install's file: said, never touched — every line but the two the cluster needs
+    assert ("warning — " + f"{conf} of an earlier install sets effective_cache_size maintenance_work_mem work_mem "
+            "timezone log_timezone log_min_duration_statement for every database") in proc.stderr
+    altered = [c for c in calls if "ALTER ROLE" in c]
+    assert len(altered) == 1
+    for setting in _role_settings()[1:]:
+        name, value = setting.split("=", 1)
+        assert f"ALTER ROLE hindsight SET {name} = '{value}'" in altered[0], setting
+    assert "hnsw.ef_search" not in altered[0]  # the role has it
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_a_shared_cluster_short_of_connections_is_the_owners_step(tmp_path):
+    proc, calls, conf = _cluster_run(tmp_path, "server_db", FOREIGN="gitea zabbix", MAXCONN="100", BUFFERS_OK="f")
+    assert proc.returncode == 3
+    assert _cluster_calls(calls) == [] and not conf.exists()
+    assert "owner's step — max_connections is 100, Hindsight needs at least 220" in proc.stderr
+    assert "restart postgresql@18-main.service when its other databases allow it" in proc.stderr
+    assert "warning — shared_buffers is 128MB, 256MB is advised" in proc.stderr
+    assert not any("CREATE" in c or "ALTER" in c for c in calls)  # stopped before anything of its own
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_a_shared_cluster_that_cannot_see_the_locale_is_the_owners_step(tmp_path):
+    proc, calls, _ = _cluster_run(tmp_path, "server_db", FOREIGN="gitea", DB="", LOCALE_NEWER="1")
+    assert proc.returncode == 3 and _cluster_calls(calls) == []
+    assert "owner's step — the server of the shared cluster started before the locale" in proc.stderr
+    assert not any("CREATE DATABASE" in c for c in calls)
+    # its own cluster restarts for it, then makes the database
+    proc, calls, _ = _cluster_run(tmp_path, "server_db", conf=(HS / "postgresql-hindsight.conf").read_text(),
+                                  DB="", LOCALE_NEWER="1")
+    assert proc.returncode == 0, proc.stderr
+    assert _cluster_calls(calls) == ["systemctl restart postgresql@18-main.service"]
+    assert any("CREATE DATABASE hindsight" in c for c in calls)
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_its_own_cluster_is_reloaded_and_restarted_only_when_a_setting_needs_it(tmp_path):
+    code = (HS / "postgresql-hindsight.conf").read_text(encoding="utf-8")
+    # an older install's file: written, reloaded, no restart (max_connections and shared_buffers unchanged)
+    proc, calls, conf = _cluster_run(tmp_path, 'server_db; echo "pg_changed=$pg_changed"', conf=OLD_CONF)
+    assert proc.returncode == 0, proc.stderr
+    cluster = _cluster_calls(calls)
+    assert cluster[0].startswith("install -o root -g root -m 0644") and cluster[0].endswith(str(conf))
+    assert cluster[1:] == ["systemctl reload postgresql@18-main.service"]
+    assert conf.read_text(encoding="utf-8") == code and "pg_changed=1" in proc.stdout
+    # a fresh cluster: the limit of connections needs a restart
+    (tmp_path / "hindsight.conf").unlink()
+    proc, calls, _ = _cluster_run(tmp_path, "server_db", PENDING="2")
+    assert proc.returncode == 0, proc.stderr
+    assert _cluster_calls(calls)[1:] == ["systemctl reload postgresql@18-main.service",
+                                         "systemctl restart postgresql@18-main.service"]
+    # installed: nothing written, nothing reloaded, nothing changed
+    proc, calls, _ = _cluster_run(tmp_path, 'server_db; echo "pg_changed=$pg_changed"', conf=code)
+    assert proc.returncode == 0, proc.stderr
+    assert _cluster_calls(calls) == [] and "pg_changed=0" in proc.stdout
+    assert not any("ALTER ROLE" in c for c in calls)  # the stored TimeZone=UTC is the role's timezone=UTC
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_a_cluster_that_does_not_answer_stops_the_install(tmp_path):
+    proc, calls, _ = _cluster_run(tmp_path, "server_db", DOWN="1")
+    assert proc.returncode == 1 and "PostgreSQL 18 does not answer" in proc.stderr
+    assert _cluster_calls(calls) == []
+
+
+def _check_cluster(tmp_path, **kw):
+    proc, calls, _ = _cluster_run(tmp_path, 'check_cluster; printf "problem: %s\\n" "${problems[@]}"', **kw)
+    assert proc.returncode == 0, proc.stderr
+    assert _cluster_calls(calls) == []  # check changes nothing
+    return [line[len("problem: "):] for line in proc.stdout.splitlines() if line.startswith("problem: ") and line[9:]]
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_check_reports_the_cluster_as_install_sees_it(tmp_path):
+    code = (HS / "postgresql-hindsight.conf").read_text(encoding="utf-8")
+    assert _check_cluster(tmp_path, conf=code) == []
+    # its own cluster: the file
+    assert [p for p in _check_cluster(tmp_path, conf=OLD_CONF) if "settings differ from" in p]
+    # a shared one: the file is not its business, the limit of connections is
+    assert _check_cluster(tmp_path, conf=OLD_CONF, FOREIGN="gitea") == []
+    problems = _check_cluster(tmp_path, conf=OLD_CONF, FOREIGN="gitea", MAXCONN="100")
+    assert len(problems) == 1 and problems[0].startswith("max_connections is 100, Hindsight needs at least 220")
+    assert problems[0].endswith("(a shared cluster: the owner's step)")
+    # a role without its settings
+    problems = _check_cluster(tmp_path, conf=code, ROLE="hnsw.ef_search=200")
+    assert problems == ["the role hindsight lacks hnsw.iterative_scan=strict_order hnsw.max_scan_tuples=4000 "
+                        "statement_timeout=600s pg_trgm.similarity_threshold=0.15 timezone=UTC work_mem=8MB "
+                        "maintenance_work_mem=256MB effective_cache_size=1GB log_min_duration_statement=2000 — "
+                        "hindsight_setup.sh install sets them"]
+    assert _check_cluster(tmp_path, DOWN="1")[0] == "PostgreSQL 18 does not answer — systemctl status postgresql@18-main.service"
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_check_warns_of_an_older_file_on_a_shared_cluster(tmp_path):
+    proc, _, conf = _cluster_run(tmp_path, "check_cluster", conf=OLD_CONF, FOREIGN="gitea")
+    assert proc.returncode == 0, proc.stderr
+    assert f"warning — {conf} of an earlier install sets effective_cache_size" in proc.stderr
+    assert "the owner may remove those lines and reload postgresql@18-main.service" in proc.stderr
 
 
 def test_example_env_has_no_placeholder_but_secrets():
@@ -248,7 +447,7 @@ def test_units_wait_for_any_postgresql_cluster():
 
 def test_check_covers_the_server():
     check = _function("check")
-    for piece in ('prereq.sh" check --hindsight', "same_conf", "pg_roles", "pg_database", "pg_extension", "pg_trgm vector",
+    for piece in ('prereq.sh" check --hindsight', "check_cluster", "pg_roles", "pg_database", "pg_extension", "pg_trgm vector",
                   "importlib.metadata", '"$api"', "HINDSIGHT_API_TENANT_API_KEY", "HINDSIGHT_API_DATABASE_URL",
                   "root:root 600", "@db_password@\\|@tenant_key@", "systemctl is-enabled", "systemctl is-active",
                   'curl -fs -m 10 -o /dev/null "$HEALTH"'):

@@ -2,7 +2,9 @@
 # Hindsight, the agents' memory server, run as root:
 #   hindsight_setup.sh install|check|disable
 # install: brings the server to the code's, every step idempotent, so a run that stopped half-way is finished by the
-#   next: PostgreSQL's config (the cluster restarts only for one that differs), the role hindsight with its settings,
+#   next: PostgreSQL's config only on a cluster that holds no other service's database (reloaded; restarted only
+#   for a setting that needs it) — a shared cluster is never written or restarted, what it lacks is the owner's
+#   step (exit 3) — the role hindsight with its settings (they reach only its own connections),
 #   the database and its extensions, the models in the base user's cache (loaded offline; only a missing one is
 #   fetched), the units rendered, the services enabled and started, the plugin's shared temp folders
 #   (common/hindsight/hindsight-plugin.tmpfiles.conf) made root's and open to every agent. Made once and then
@@ -14,6 +16,7 @@
 #   server restarts for nothing. Then check. PostgreSQL and pgvector themselves are only checked
 #   (prereq.sh --hindsight): their vendor's apt repository is the owner's call. Network: PyPI, the PyTorch index and
 #   huggingface.co during install only.
+#   Exit 3: a step that is the owner's (a shared cluster's setting or restart), the lines above say which.
 # check: the same state, changing nothing; exit 1 with the reasons.
 # disable: the services and the backup timer stop and are disabled; the database, venv and env stay.
 set -euo pipefail
@@ -60,6 +63,122 @@ same_conf() {
   [ -f "$CONF" ] && [ "$(settings_of "$HS/postgresql-hindsight.conf")" = "$(settings_of "$CONF")" ]
 }
 
+# a value of the code's cluster config: what Hindsight needs of any cluster it runs in
+conf_value() {
+  sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$HS/postgresql-hindsight.conf"
+}
+
+# The role's own settings: they reach only Hindsight's connections, never another database of the cluster — the
+# vector index's search depth, long consolidation statements, the UTC its engine counts days in (date_trunc without
+# a zone), its memory per statement and its slow-statement log.
+ROLE_SETTINGS=(hnsw.ef_search=200 hnsw.iterative_scan=strict_order hnsw.max_scan_tuples=4000 statement_timeout=600s
+               pg_trgm.similarity_threshold=0.15 timezone=UTC work_mem=8MB maintenance_work_mem=256MB
+               effective_cache_size=1GB log_min_duration_statement=2000)
+
+# the databases of the cluster that are neither Hindsight's nor PostgreSQL's own, space-separated: none — the cluster
+# is Hindsight's to configure and restart; any — it is shared. Fails when the server does not answer.
+foreign_databases() {
+  runuser -u postgres -- psql -X -Atq -v ON_ERROR_STOP=1 -c "select coalesce(string_agg(datname, ' ' order by datname), '')
+    from pg_database where datname not in ('postgres', 'template0', 'template1', 'hindsight')"
+}
+
+# What Hindsight needs of a shared cluster, which install does not change there: "need: …" — the owner's step,
+# "warn: …" — said and passed.
+shared_cluster_report() {
+  local need have moved
+  need=$(conf_value max_connections)
+  have=$(ask -c "select current_setting('max_connections')")
+  [ -n "$have" ] && [ "$have" -ge "$need" ] || echo "need: max_connections is ${have:-unknown}, Hindsight needs at least \
+$need (its API and worker pools of 100 connections each and a reserve): set max_connections = $need in a file of \
+/etc/postgresql/$pg/main/conf.d and restart postgresql@$pg-main.service when its other databases allow it, then run \
+hindsight_setup.sh install again"
+  need=$(conf_value shared_buffers)
+  [ "$(ask -c "select pg_size_bytes(current_setting('shared_buffers')) >= pg_size_bytes('$need')")" = t ] \
+    || echo "warn: shared_buffers is $(ask -c 'show shared_buffers'), $need is advised for Hindsight's vector index"
+  if [ -f "$CONF" ]; then
+    moved=$({ settings_of "$CONF" || true; } | sed 's/[[:space:]]*=.*//' \
+      | { grep -v -x -e max_connections -e shared_buffers || true; } | paste -sd' ' -)
+    [ -z "$moved" ] || echo "warn: $CONF of an earlier install sets $moved for every database of the cluster — \
+Hindsight takes them from its role now: the owner may remove those lines and reload postgresql@$pg-main.service"
+  fi
+}
+
+# the report's lines said; false when one is the owner's step
+say_report() {
+  local line owners=0
+  while IFS= read -r line; do
+    case $line in
+      need:*) echo "hindsight: owner's step — ${line#need: }" >&2; owners=1 ;;
+      warn:*) echo "hindsight: warning — ${line#warn: }" >&2 ;;
+    esac
+  done <<< "$1"
+  [ "$owners" = 0 ]
+}
+
+# the ROLE_SETTINGS the role does not have yet, one a line (a stored name is canonical — TimeZone — so compared
+# lower-cased)
+role_settings_missing() {
+  local have setting
+  have=" $(ask -c "select array_to_string(s.setconfig, ' ') from pg_db_role_setting s join pg_roles r
+                   on r.oid = s.setrole where r.rolname = 'hindsight' and s.setdatabase = 0" | tr '[:upper:]' '[:lower:]') "
+  for setting in "${ROLE_SETTINGS[@]}"; do
+    case $have in *" ${setting,,} "*) ;; *) echo "$setting" ;; esac
+  done
+}
+
+pg_changed=0
+# only the missing ones: a role that has them all changes nothing and restarts nothing
+set_role_settings() {
+  local setting args=()
+  while IFS= read -r setting; do
+    [ -z "$setting" ] || args+=(-c "ALTER ROLE hindsight SET ${setting%%=*} = '${setting#*=}'")
+  done < <(role_settings_missing)
+  [ ${#args[@]} -gt 0 ] || return 0
+  psql_root "${args[@]}"
+  pg_changed=1
+}
+
+# the server rereads its config files on a reload asynchronously: wait until it has (up to ten seconds)
+reload_cluster() {
+  local before i
+  before=$(ask -c "select pg_conf_load_time()")
+  systemctl reload "postgresql@$pg-main.service"
+  for i in $(seq 1 20); do
+    [ "$(ask -c "select pg_conf_load_time()")" = "$before" ] || return 0
+    sleep 0.5
+  done
+}
+
+# Hindsight's own cluster: the code's config written when it differs and reloaded; a restart only for a setting the
+# reload could not apply (max_connections, shared_buffers)
+own_cluster_conf() {
+  same_conf && return 0
+  install -o root -g root -m 0644 "$HS/postgresql-hindsight.conf" "$CONF"
+  reload_cluster
+  [ "$(ask -c "select count(*) from pg_settings where pending_restart")" = 0 ] \
+    || systemctl restart "postgresql@$pg-main.service"
+  pg_changed=1
+}
+
+# check's part of the cluster: on Hindsight's own the config file, on a shared one what it lacks (its warnings said)
+check_cluster() {
+  local foreign report line
+  if ! foreign=$(foreign_databases 2>/dev/null); then
+    problems+=("PostgreSQL $pg does not answer — systemctl status postgresql@$pg-main.service")
+  elif [ -z "$foreign" ]; then
+    same_conf || problems+=("$CONF: settings differ from $HS/postgresql-hindsight.conf")
+  else
+    report=$(shared_cluster_report)
+    say_report "$(grep '^warn:' <<< "$report" || true)" || true
+    while IFS= read -r line; do
+      [ -z "$line" ] || problems+=("${line#need: } (a shared cluster: the owner's step)")
+    done < <(grep '^need:' <<< "$report" || true)
+  fi
+  local missing
+  missing=$(role_settings_missing | paste -sd' ' -)
+  [ -z "$missing" ] || problems+=("the role hindsight lacks $missing — hindsight_setup.sh install sets them")
+}
+
 put_rendered() {
   kd_rendered_same "$1" "$2" || kd_install_rendered "$1" "$2" 0644
 }
@@ -97,7 +216,7 @@ problems=()
 check() {
   bash "$TREE/common/install/prereq.sh" check --hindsight >/dev/null \
     || problems+=("prerequisites not ready — the prereq lines above")
-  same_conf || problems+=("$CONF: settings differ from $HS/postgresql-hindsight.conf")
+  check_cluster
   [ "$(ask -c "select 1 from pg_roles where rolname = 'hindsight'")" = 1 ] || problems+=("no role hindsight")
   [ "$(ask -c "select 1 from pg_database where datname = 'hindsight'")" = 1 ] || problems+=("no database hindsight")
   [ "$(ask -d hindsight -c "select string_agg(extname, ' ' order by extname) from pg_extension
@@ -201,26 +320,35 @@ locale_newer_than_server() {
 }
 
 # PostgreSQL's side, every install: each step only when it differs or is missing
+# (a shared cluster — other services' databases in it — is neither written nor restarted: exit 3 for the owner's step)
 server_db() {
-  if ! same_conf; then
-    install -o root -g root -m 0644 "$HS/postgresql-hindsight.conf" "$CONF"
-    systemctl restart "postgresql@$pg-main.service"
+  local foreign
+  foreign=$(foreign_databases) \
+    || { echo "hindsight: PostgreSQL $pg does not answer — systemctl status postgresql@$pg-main.service" >&2; exit 1; }
+  if [ -z "$foreign" ]; then
+    own_cluster_conf
+  else
+    echo "hindsight: the cluster of PostgreSQL $pg holds other databases ($foreign): install changes none of its settings and never restarts it"
+    say_report "$(shared_cluster_report)" || exit 3
   fi
   locale -a | grep -qix 'en_US.utf8' || locale-gen en_US.UTF-8
   [ "$(ask -c "select 1 from pg_roles where rolname = 'hindsight'")" = 1 ] || psql_root -c "CREATE ROLE hindsight LOGIN"
   if [ "$(ask -c "select 1 from pg_database where datname = 'hindsight'")" != 1 ]; then
     # generated by this run or an earlier one while the server ran: invalid LC_COLLATE locale name without a restart
-    locale_newer_than_server && systemctl restart "postgresql@$pg-main.service"
+    if locale_newer_than_server; then
+      if [ -n "$foreign" ]; then
+        echo "hindsight: owner's step — the server of the shared cluster started before the locale en_US.UTF-8 was \
+generated and does not see it: restart postgresql@$pg-main.service when its other databases allow it, then run \
+hindsight_setup.sh install again" >&2
+        exit 3
+      fi
+      systemctl restart "postgresql@$pg-main.service"
+    fi
     psql_root -c "CREATE DATABASE hindsight OWNER hindsight ENCODING 'UTF8' LC_COLLATE 'en_US.UTF-8'
                   LC_CTYPE 'en_US.UTF-8' TEMPLATE template0"
   fi
   psql_root -d hindsight -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm;"
-  # the live server's role settings (search depth of the vector index, long consolidation statements)
-  psql_root -c "ALTER ROLE hindsight SET hnsw.ef_search = 200" \
-    -c "ALTER ROLE hindsight SET hnsw.iterative_scan = strict_order" \
-    -c "ALTER ROLE hindsight SET hnsw.max_scan_tuples = 4000" \
-    -c "ALTER ROLE hindsight SET statement_timeout = '600s'" \
-    -c "ALTER ROLE hindsight SET pg_trgm.similarity_threshold = 0.15"
+  set_role_settings
 }
 
 make_venv() {
@@ -274,8 +402,9 @@ install_all() {
   systemd-tmpfiles --create "$TMPFILES"
   systemctl daemon-reload
   systemctl enable --now hindsight-api.service hindsight-worker.service hindsight-backup.timer
-  # a running server reads its env at start: the settings just added take effect only now
-  [ "$env_added" = 0 ] || systemctl restart hindsight-api.service hindsight-worker.service
+  # a running server reads its env at start, and its pools' connections take the role's settings when they connect:
+  # settings just added or changed take effect only now
+  [ "$env_added" = 0 ] && [ "$pg_changed" = 0 ] || systemctl restart hindsight-api.service hindsight-worker.service
   local i
   # the first start loads torch and the models: up to five minutes. A refused attempt is normal meanwhile —
   # curl -s keeps it quiet; on a timeout the check after the install says why in one line
