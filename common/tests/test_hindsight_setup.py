@@ -251,9 +251,18 @@ def test_check_covers_the_server():
     for piece in ('prereq.sh" check --hindsight', "same_conf", "pg_roles", "pg_database", "pg_extension", "pg_trgm vector",
                   "importlib.metadata", '"$api"', "HINDSIGHT_API_TENANT_API_KEY", "HINDSIGHT_API_DATABASE_URL",
                   "root:root 600", "@db_password@\\|@tenant_key@", "systemctl is-enabled", "systemctl is-active",
-                  'curl -fsS -m 10 -o /dev/null "$HEALTH"'):
+                  'curl -fs -m 10 -o /dev/null "$HEALTH"'):
         assert piece in check, piece
     assert "\nHEALTH=http://127.0.0.1:9077/health\n" in _text() and "exit 1" in check
+
+
+def test_waiting_for_the_server_prints_no_failed_attempt():
+    """KD-9519: the first start takes minutes — curl's `(7) Failed to connect` per attempt read as a failure.
+    Neither the wait nor the check prints curl's own error: the check's one problem line says why."""
+    install = _function("install_all")
+    assert 'curl -fs -m 5 -o /dev/null "$HEALTH" && break' in install
+    assert "curl -fsS" not in _text()
+    assert 'problems+=("hindsight-api does not answer on $HEALTH — journalctl -u hindsight-api")' in _function("check")
 
 
 def test_check_says_when_the_venv_is_not_roots_alone():

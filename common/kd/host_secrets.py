@@ -1,17 +1,20 @@
 """kd-secret: the secrets of the install catalog on the host itself, under root.
 
-    kd-secret status [--json]   one line per catalog secret: present, missing or wrong (owner, mode, not a file)
+    kd-secret status [--json]   one line per catalog secret: present, missing or wrong (owner, mode, not a file);
+                                one not ok names the value to put (the file's format)
     kd-secret put <name>        the value from stdin (a terminal: typed without echo) -> the catalog's path, owner
                                 and mode, through the same writer as put_secret.sh (common/install/secret_write.sh)
 
-status is a report: exit 0 whatever it finds. put refuses an unknown name, an empty value, a value without the
-keys of the file's format, a multi-line format typed at a terminal (2) and a missing directory — its installer
+status is a report: exit 0 whatever it finds. put takes the file's lines or, for a one-line KEY=<value> format,
+the bare value alone (it writes the KEY= line itself). It refuses an unknown name, an empty value, a value without
+the keys of the file's format, a multi-line format typed at a terminal (2) and a missing directory — its installer
 makes it (1). The value never reaches argv or the output.
 """
 
 import getpass
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -21,6 +24,7 @@ from kd import claude_token, install_catalog, llm_models
 
 TREE = Path(__file__).resolve().parents[2]
 WRITER = TREE / "common" / "install" / "secret_write.sh"
+_VARIABLE = re.compile(r"[A-Z_][A-Z0-9_]*=")  # a line of an env file — its own key or a wrong one, never a bare value
 
 
 def _look(path):
@@ -58,8 +62,23 @@ def status(catalog, *, look=None) -> list:
             have = "{}:{} {:o}".format(found[1], found[2], found[3])
             state, detail = ("ok", have) if have == want else ("wrong", "{}, must be {}".format(have, want))
         rows.append({"name": s.name, "path": s.path, "state": state, "detail": detail,
-                     "wanted_by": list(s.wanted_by)})
+                     "wanted_by": list(s.wanted_by), "format": s.format})
     return rows
+
+
+def value_hint(fmt) -> str:
+    """What ``kd-secret put`` takes for a file of format ``fmt`` — said wherever a missing secret is named."""
+    lines = fmt.split("\n")
+    if len(lines) > 1:
+        return "the lines {}, as a file".format("; ".join(lines))
+    key, sep, value = fmt.partition("=")
+    return "{} or the bare {}".format(fmt, value.strip("<>")) if sep else fmt
+
+
+def _bare(text):
+    """``text`` is a bare value for a one-line ``KEY=<value>`` file: one word, not a ``NAME=`` line of its own."""
+    value = text.strip()
+    return bool(value) and not any(c.isspace() for c in value) and not _VARIABLE.match(value)
 
 
 def _value(secret, stdin):
@@ -76,6 +95,9 @@ def _value(secret, stdin):
         return None, "empty value"
     text = raw.decode("utf-8", "replace")
     keys = [line.split("=", 1)[0] + "=" for line in lines if "=" in line]
+    if len(keys) == 1 and len(lines) == 1 and _bare(text):  # the token as shown, pasted alone
+        text = keys[0] + text.strip()
+        raw = text.encode("utf-8")
     missing = [k for k in keys if not any(row.startswith(k) for row in text.splitlines())]
     if missing:
         return None, "file {} — lines {}: missing {}".format(secret.name, secret.format.replace("\n", "; "),
@@ -120,7 +142,8 @@ def main(argv=None, *, catalog=None, root="", is_root=None, stdin=None, run=None
         else:
             for r in rows:
                 need = ", ".join(r["wanted_by"]) or "optional"
-                print("{:<12} {:<8} {}  ({}; {})".format(r["name"], r["state"], r["path"], r["detail"], need),
+                put = "" if r["state"] == "ok" else "  value: " + value_hint(r["format"])
+                print("{:<12} {:<8} {}  ({}; {}){}".format(r["name"], r["state"], r["path"], r["detail"], need, put),
                       file=out)
         return 0
     secret = next((s for s in catalog if s.name == argv[1]), None)

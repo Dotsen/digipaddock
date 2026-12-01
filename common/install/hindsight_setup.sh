@@ -142,7 +142,7 @@ check() {
   done < <(folders_off "$HS/hindsight-plugin.tmpfiles.conf")
   systemctl is-active --quiet hindsight-worker.service || problems+=("hindsight-worker is not running")
   if systemctl is-active --quiet hindsight-api.service; then
-    curl -fsS -m 10 -o /dev/null "$HEALTH" || problems+=("hindsight-api does not answer on $HEALTH")
+    curl -fs -m 10 -o /dev/null "$HEALTH" || problems+=("hindsight-api does not answer on $HEALTH — journalctl -u hindsight-api")
   else
     problems+=("hindsight-api is not running — journalctl -u hindsight-api")
   fi
@@ -277,8 +277,10 @@ install_all() {
   # a running server reads its env at start: the settings just added take effect only now
   [ "$env_added" = 0 ] || systemctl restart hindsight-api.service hindsight-worker.service
   local i
-  for i in $(seq 1 60); do  # the first start loads torch and the models: up to five minutes
-    curl -fsS -m 5 -o /dev/null "$HEALTH" && break
+  # the first start loads torch and the models: up to five minutes. A refused attempt is normal meanwhile —
+  # curl -s keeps it quiet; on a timeout the check after the install says why in one line
+  for i in $(seq 1 60); do
+    curl -fs -m 5 -o /dev/null "$HEALTH" && break
     sleep 5
   done
   echo "hindsight: the next stage_setup.sh installs the agents' clients (bootstrap.sh does it itself)"

@@ -120,7 +120,7 @@ def test_forge_deploy_key_preflight_comes_before_the_mirror_clone() -> None:
         and "refs/heads/main" in FORGE
         and "forgejo_deploy.pub" in FORGE
     )
-    assert FORGE.index("git ls-remote") < FORGE.index("own_requests\n  install_deploys\n  if")
+    assert FORGE.index("git ls-remote") < FORGE.index("own_requests\n  install_deploys\n")
 
 
 def test_forge_mirror_is_a_real_mirror_fetched_with_kd_release_ssh_options() -> None:
@@ -143,16 +143,53 @@ def test_forge_mirror_is_a_real_mirror_fetched_with_kd_release_ssh_options() -> 
     assert 'ls-remote "$url" refs/heads/main' in FORGE and "kd_host forge_ssh_url" in FORGE
 
 
-def test_forge_tokens_are_hints_and_selfcheck_a_warning() -> None:
+def test_forge_tokens_are_silent_and_selfcheck_waits_for_the_merge_token() -> None:
+    """KD-9519: on a first install the tokens come with bootstrap's secrets phase, after this one — the installer
+    says nothing of them (the phase names kd-secret put forge-dev|forge-merge), and main's protection is
+    checked only with the merge token in place, not reported as broken before it."""
+    install = _function(FORGE, "install_all")
     # Token files follow the Forgejo accounts, which keep their names after the rename.
-    assert 'dev_token="$(kd_host forge_dev_user).env"' in FORGE and 'merge_token="$(kd_host forge_merge_user).env"' in FORGE
-    assert 'for token in "$dev_token" "$merge_token"; do' in FORGE and "put_secret.sh" in FORGE
+    assert 'merge_token="$(kd_host forge_merge_user).env"' in install
+    assert "put_secret.sh" not in FORGE and "no token" not in FORGE and "tmp/secrets" not in FORGE
+    assert (
+        'if [ -f "$SECRETS/$merge_token" ] && python3 -I -c'
+        in install
+    )
     assert (
         'runuser -u "$forge" -- "$DEV/bin/forge_exec.py" --agent setup selfcheck digipaddock'
-        in FORGE
+        in install
     )
     # missing tokens do not fail the check: the owner puts them after the install
     assert ".env" not in _function(FORGE, "check")
+
+
+@pytest.mark.skipif(BASH is None, reason="no working bash")
+@pytest.mark.parametrize("merge_token", [False, True])
+def test_forge_selfcheck_runs_only_with_the_merge_token(tmp_path, merge_token) -> None:
+    """The tail of install_all run for real: no merge token — no selfcheck and no output at all."""
+    body = _function(FORGE, "install_all")
+    # past the deploy-key preflight and the directory
+    body = "install_all() {\n" + body[body.index('  [ -f "$PROJECTS" ] ||'):]
+    secrets = tmp_path / "forge"
+    secrets.mkdir()
+    if merge_token:
+        (secrets / "merge-account.env").write_text("FORGE_TOKEN=x\n", encoding="utf-8")
+    projects = tmp_path / "repos.json"
+    projects.write_text('{"digipaddock": {}}\n', encoding="utf-8")
+    script = "\n".join([
+        "set -euo pipefail",
+        f"SECRETS={secrets.as_posix()} PROJECTS={projects.as_posix()} DEV=/dev-tree CABINET=/cabinet.sh forge=f",
+        "kd_host() { echo merge-account; }",
+        "chown() { :; }; chmod() { :; }; bash() { :; }",
+        "install_journal() { :; }; own_requests() { :; }; install_deploys() { :; }",
+        'runuser() { echo "selfcheck $*"; }',
+        body,
+        "install_all",
+    ])
+    proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert ("selfcheck" in proc.stdout) is merge_token
 
 
 def test_forge_installs_and_checks_the_deploys_reader_units() -> None:

@@ -138,14 +138,10 @@ install_all() {
       exit 1
     fi
   done
-  # Secrets: only *.env, put by the owner with put_secret.sh. The project registry sits next to them, readable by all.
+  # Secrets: only *.env, put by the owner with kd-secret put forge-dev|forge-merge — on a first install that is
+  # bootstrap's secrets phase, after this one, so a missing token is not reported here. The project registry sits
+  # next to them, readable by all.
   install -d -o root -g "$forge" -m 0750 "$SECRETS"
-  # Token files are named after the Forgejo accounts (host/host.json forge_dev_user, forge_merge_user), not after the agent.
-  dev_token="$(kd_host forge_dev_user).env"
-  merge_token="$(kd_host forge_merge_user).env"
-  for token in "$dev_token" "$merge_token"; do
-    [ -f "$SECRETS/$token" ] || echo "no token $SECRETS/$token: put_secret.sh $(kd_host stage_alias) $SECRETS/$token root:$forge 0640 < tmp/secrets/$token" >&2
-  done
   [ -f "$PROJECTS" ] || printf '{}\n' > "$PROJECTS"
   chown root:root "$PROJECTS"
   chmod 0644 "$PROJECTS"
@@ -155,7 +151,11 @@ install_all() {
   install_journal
   own_requests
   install_deploys
-  if python3 -I -c 'import json, sys; sys.exit(0 if "digipaddock" in json.load(open(sys.argv[1])) else 1)' "$PROJECTS"; then
+  # main's protection is read with the merge account's token (files are named after the Forgejo accounts,
+  # host/host.json forge_merge_user): without it there is nothing to check with yet — the next install after
+  # kd-secret put forge-merge checks it, and kd-merge checks it on every merge
+  merge_token="$(kd_host forge_merge_user).env"
+  if [ -f "$SECRETS/$merge_token" ] && python3 -I -c 'import json, sys; sys.exit(0 if "digipaddock" in json.load(open(sys.argv[1])) else 1)' "$PROJECTS"; then
     runuser -u "$forge" -- "$DEV/bin/forge_exec.py" --agent setup selfcheck digipaddock \
       || echo "warning: the selfcheck of main's protection failed (see above): kd-merge will refuse until the main rule is as in the dev agent spec §4.1" >&2
   fi

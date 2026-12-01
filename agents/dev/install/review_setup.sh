@@ -111,7 +111,7 @@ case $mode in
   install)
     install_all
     check installed
-    [ -e "$TOKEN" ] || echo "kd-review: next, the Forgejo token in $TOKEN ($review 0600), then kd-review signers add <user> (the list of keys), kd-review signers add <user> --credential <id> and review_setup.sh check"
+    [ -e "$TOKEN" ] || echo "kd-review: next, the Forgejo token — $(kd_cmd kd-secret) put review, then kd-review signers add <user> (the list of keys), kd-review signers add <user> --credential <id> and review_setup.sh check"
     ;;
   check) check "$scope" ;;
   disable)

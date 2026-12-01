@@ -30,7 +30,7 @@ from typing import Dict, List, NamedTuple, Tuple
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from kd import install_catalog, install_spec, naming  # noqa: E402
+from kd import host_secrets, install_catalog, install_spec, naming  # noqa: E402
 
 OPT = "/opt/digipaddock"
 PY = "/usr/bin/python3"
@@ -174,7 +174,8 @@ def steps(install, projects, where, *, host, opt=OPT) -> Dict[str, List[Step]]:
     for s in install_catalog.secrets(host=host, prefix=prefix):
         if chosen & set(s.wanted_by):
             out["secrets"].append(Step("secrets", f"secret {s.name}", probe("secret", s.name), (),
-                                       f"{secret} put {s.name} — {s.how}"))
+                                       f"{secret} put {s.name} — {s.how}; value: "
+                                       f"{host_secrets.value_hint(s.format)}"))
 
     forge = " and ".join(code_repos) or "the release repositories"
     out["keys"].append(Step("keys", "root's key", (), (),

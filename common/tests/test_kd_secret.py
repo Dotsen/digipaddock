@@ -123,9 +123,39 @@ def test_put_refuses_unknown_name_and_empty_stdin(tmp_path):
     calls = []
     assert _put(["put", "ghost"], b"FORGE_TOKEN=x\n", tmp_path, calls)[0] == 2
     assert _put(["put", "forge-dev"], b"", tmp_path, calls)[0] == 2
-    code, err = _put(["put", "forge-dev"], b"just-a-token\n", tmp_path, calls)
-    assert code == 2 and "FORGE_TOKEN=" in err  # the file's format, said plainly
+    for value in (b"OTHER_TOKEN=x\n", b"export FORGE_TOKEN=x\n", b"a token\n"):
+        code, err = _put(["put", "forge-dev"], value, tmp_path, calls)
+        assert code == 2 and "FORGE_TOKEN=" in err, value  # the file's format, said plainly
     assert calls == []
+
+
+def test_put_takes_a_bare_token_as_the_line_of_a_one_line_format(tmp_path):
+    """KD-9519: the token Forgejo shows, pasted as is, is the FORGE_TOKEN= line — no second try."""
+    (tmp_path / "etc" / "digipaddock" / "forge").mkdir(parents=True)
+    (tmp_path / "etc" / "digipaddock" / "llm").mkdir(parents=True)
+    for name, value, line in (("forge-dev", b"0123abcd\n", b"FORGE_TOKEN=0123abcd\n"),
+                              ("claude-token", b"sk-ant-oat01-ok", b"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ok\n"),
+                              ("llm-openrouter", b"sk-or-v1-abc==\n", b"ANTHROPIC_AUTH_TOKEN=sk-or-v1-abc==\n")):
+        calls = []
+        assert _put(["put", name], value, tmp_path, calls)[0] == 0, name
+        assert calls[0][1] == line, name
+    # a multi-line format has no bare form
+    code, err = _put(["put", "pult"], b"12345:abc\n", tmp_path, [])
+    assert code == 2 and "PULT_BOT_TOKEN=" in err
+
+
+def test_status_names_the_value_of_a_missing_secret():
+    """KD-9519: what to put is said where the owner sees the secret is missing."""
+    out = io.StringIO()
+    host_secrets.main(["status"], catalog=CATALOG, is_root=True, look=_look({
+        "/etc/digipaddock/forge/digipaddock-dev.env": ("file", "root", "digi-forge", 0o640)}), out=out,
+        err=io.StringIO())
+    lines = {line.split()[0]: line for line in out.getvalue().splitlines()}
+    assert "value: FORGE_TOKEN=<token> or the bare token" in lines["forge-merge"]
+    assert "FORGE_TOKEN" not in lines["forge-dev"]  # ok: nothing to put
+    assert "value: the lines PULT_BOT_TOKEN=<bot token>; PULT_CHAT_ID=<chat id>, as a file" in lines["pult"]
+    rows = host_secrets.status(CATALOG, look=_look({}))
+    assert rows[0]["format"] == "FORGE_TOKEN=<token>"
 
 
 def test_put_refuses_a_claude_token_systemd_would_read_otherwise(tmp_path):

@@ -7,7 +7,7 @@
 #   runner makes one checkout per check in it, owned by the ci user) with the dependency cache in cache/ (root 0755,
 #   sealed entries), the logs /var/log/digipaddock-devcheck (root:<observe> 0750: kd-host-read reads them) and the
 #   token's directory /etc/digipaddock/devcheck (root 0700). The token itself (FORGE_TOKEN= of the ci account in
-#   Forgejo: commit statuses) is root's to put there, with put_secret.sh. Idempotent; needs the observe user
+#   Forgejo: commit statuses) is root's to put there, with kd-secret put devcheck. Idempotent; needs the observe user
 #   (host.read of an agent, new_agent.sh). The runner (kd-operation-run dev.check) comes with the release tree.
 #   The known-vulnerability check (the step vulns, kd-vulnscan): osv-scanner of versions.json, its release binary
 #   checked against the pinned sha256, in $OSV_BIN; the OSV database's directory $OSV_DIR (the ci user's: its
@@ -95,9 +95,8 @@ check() {
   systemctl is-enabled --quiet digipaddock-vulnscan.timer 2>/dev/null || problems+=("digipaddock-vulnscan.timer is not enabled")
   [ -e "$OSV_DIR/current" ] ||
     echo "devcheck: warning: no OSV database yet — the vulns step is red until digipaddock-vulnscan.service downloads it" >&2
-  if [ ! -e "$TOKEN" ]; then
-    echo "devcheck: warning: no $TOKEN — checks end in environment_not_ready (put_secret.sh)" >&2
-  else
+  # no token yet is not reported: it is bootstrap's secrets phase (kd-secret put devcheck), after this one
+  if [ -e "$TOKEN" ]; then
     [ "$(owner_mode "$TOKEN")" = "root:root 600" ] || problems+=("$TOKEN: must be root:root 600")
   fi
   if [ ${#problems[@]} -gt 0 ]; then

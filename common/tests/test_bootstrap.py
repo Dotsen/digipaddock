@@ -82,6 +82,8 @@ def test_all_stops_at_the_first_manual_step():
     rc, out, err = _all(_steps(), run)
     assert rc == 3
     assert "kd-secret put forge-dev" in err and "bootstrap.sh secrets" in err
+    # KD-9519: the value's form, so the first put goes through
+    assert "value: FORGE_TOKEN=<token> or the bare token" in err
     after = run.calls[run.calls.index(next(c for c in run.calls if "secret forge-dev" in c)) + 1:]
     assert after == []  # nothing of keys, logins or check ran
 

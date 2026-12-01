@@ -58,7 +58,7 @@ def test_install_makes_the_directories_with_their_owners_and_modes():
         assert line in install, line
     # the observe user comes with host.read; without it the log has no reader
     assert 'id "$observe" >/dev/null 2>&1 || {' in install
-    assert "TOKEN" not in install  # the token is root's to put there (put_secret.sh), never written here
+    assert "TOKEN" not in install  # the token is root's to put there (kd-secret put devcheck), never written here
 
 
 def test_check_names_every_problem_and_only_warns_of_the_token():
@@ -69,9 +69,10 @@ def test_check_names_every_problem_and_only_warns_of_the_token():
                    '"no python3 -m venv"'):
         assert needle in check, needle
     assert 'id -nG "$ci"' in check
-    token = check.split('if [ ! -e "$TOKEN" ]', 1)[1].split("fi\n", 1)[0]
-    assert "warning" in token and "problems+=" not in token.split("else", 1)[0]
-    assert '"$TOKEN: must be root:root 600"' in check  # present — then a secret's mode
+    # KD-9519: no token yet says nothing — bootstrap's secrets phase, after this one, names kd-secret put devcheck
+    assert "put_secret.sh" not in TEXT and "$TOKEN — checks end" not in TEXT
+    token = check.split('if [ -e "$TOKEN" ]; then', 1)[1].split("fi\n", 1)[0]
+    assert '"$TOKEN: must be root:root 600"' in token  # present — then a secret's mode
     assert 'printf \'devcheck: %s\\n\' "${problems[@]}" >&2' in check and "exit 1" in check
     assert 'echo "devcheck: ok"' in check
 
