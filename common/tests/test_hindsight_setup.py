@@ -314,3 +314,68 @@ def test_install_ends_with_the_check_and_the_clients_hint():
     install = _mode("install")
     assert install.index("install_all") < install.index("check")
     assert "stage_setup.sh" in _function("install_all")  # the agents' clients come with the next stage_setup.sh
+
+
+TMPFILES = HS / "hindsight-plugin.tmpfiles.conf"
+
+
+def _folders():
+    return [line.split() for line in TMPFILES.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")]
+
+
+def test_the_plugins_shared_folders_are_roots_and_open_to_every_agent():
+    """The plugin's session cache and its engine's lease live in the shared temp folder at paths without the user:
+    the first agent to start after a boot made them its own and the others' plugins ran no engine (KD-9518)."""
+    folders = {path: (kind, mode, owner, group, age) for kind, path, mode, owner, group, age in _folders()}
+    assert list(folders) == ["/tmp/hindsight-claude-code", "/tmp/hindsight-coding-agent",
+                             "/tmp/hindsight-coding-agent/deepen"]  # a parent before its child
+    assert all(kind == "d" and (owner, group) == ("root", "root") for kind, _, owner, group, _ in folders.values())
+    # written by every agent, sticky: an agent removes and renames only its own entries
+    for path in ("/tmp/hindsight-claude-code", "/tmp/hindsight-coding-agent/deepen"):
+        assert folders[path][1] == "1777", path
+        # a folder with its own line is skipped by the cleaning of /tmp: the age is set here
+        assert re.fullmatch(r"\d+d", folders[path][4]), path
+    assert folders["/tmp/hindsight-coding-agent"][1] == "0755"
+
+
+def test_install_makes_the_shared_folders_and_check_names_one_that_is_off():
+    text, install, check = _text(), _function("install_all"), _function("check")
+    assert "\nTMPFILES=/etc/tmpfiles.d/digipaddock-hindsight.conf\n" in text
+    put = 'put_plain "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES" 0644'
+    # the folders are made at once (an installed host does not wait for a boot) and before the services' check
+    assert install.index(put) < install.index('systemd-tmpfiles --create "$TMPFILES"')
+    assert 'cmp -s "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES" || problems+=' in check
+    assert 'folders_off "$HS/hindsight-plugin.tmpfiles.conf"' in check and "hindsight_setup.sh install makes it" in check
+
+
+@pytest.mark.skipif(BASH is None or not hasattr(os, "geteuid"), reason="owners and modes: Linux")
+def test_a_shared_folder_an_agent_made_its_own_is_named(tmp_path):
+    import pwd
+
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    cache, lease = tmp_path / "cache", tmp_path / "engine" / "deepen"
+    conf = tmp_path / "plugin.conf"
+    conf.write_text(f"# the plugin's folders\nd {cache} 1777 {me} {me} 10d\nd {lease.parent} 0755 {me} {me} -\n"
+                    f"d {lease} 1777 {me} {me} 1d\n", encoding="utf-8")
+    script = "\n".join(["set -euo pipefail", "settings_of() {", _function("settings_of"), "}",
+                        "folders_off() {", _function("folders_off"), "}", f"folders_off '{conf}'"])
+
+    def off():
+        proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.splitlines()
+
+    assert off() == [f"{cache}: expected {me}'s with mode 1777", f"{lease.parent}: expected {me}'s with mode 0755",
+                     f"{lease}: expected {me}'s with mode 1777"]  # none is there yet
+    cache.mkdir()
+    lease.mkdir(parents=True)
+    cache.chmod(0o1777)
+    lease.parent.chmod(0o755)
+    lease.chmod(0o700)  # as the plugin makes it for its own user
+    assert off() == [f"{lease}: expected {me}'s with mode 1777"]
+    lease.chmod(0o1777)
+    assert off() == []
+    conf.write_text(conf.read_text(encoding="utf-8").replace(f" {me} {me} 10d", " kd-nobody-here kd-nobody-here 10d"),
+                    encoding="utf-8")
+    assert off() == [f"{cache}: expected kd-nobody-here's with mode 1777"]  # another owner's

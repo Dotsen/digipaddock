@@ -4,9 +4,10 @@
 # install: brings the server to the code's, every step idempotent, so a run that stopped half-way is finished by the
 #   next: PostgreSQL's config (the cluster restarts only for one that differs), the role hindsight with its settings,
 #   the database and its extensions, the models in the base user's cache (loaded offline; only a missing one is
-#   fetched), the units rendered, the services enabled and started. Made once and then kept, as on a live host: the
-#   venv /opt/hindsight/venv-<version> (torch from the CPU index, hindsight-api pinned in
-#   common/install/versions.json) behind the link /opt/hindsight/venv, and the env from
+#   fetched), the units rendered, the services enabled and started, the plugin's shared temp folders
+#   (common/hindsight/hindsight-plugin.tmpfiles.conf) made root's and open to every agent. Made once and then
+#   kept, as on a live host: the venv /opt/hindsight/venv-<version> (torch from the CPU index, hindsight-api pinned
+#   in common/install/versions.json) behind the link /opt/hindsight/venv, and the env from
 #   common/hindsight/coding-agent.env.example with a fresh database password and tenant key (root 0600, written
 #   whole). An env made by an older tree gets the example's settings it lacks appended — a value already there,
 #   the secrets included, is never changed — and only then do the two services restart; otherwise a running
@@ -23,6 +24,7 @@ OPT=/opt/hindsight
 VENV=$OPT/venv
 UNITS=/etc/systemd/system
 BACKUP=/usr/local/sbin/hindsight-backup.sh
+TMPFILES=/etc/tmpfiles.d/digipaddock-hindsight.conf
 HEALTH=http://127.0.0.1:9077/health
 USAGE="usage: hindsight_setup.sh install|check|disable"
 
@@ -82,6 +84,15 @@ venv_unsafe() {
   [ -z "$found" ] || echo "$found"
 }
 
+# The folders of a tmpfiles file (the plugin's shared temp folders) that are not its owner's with its mode, a line
+# each: one an agent made its own after a boot shuts every other agent's plugin out of it.
+folders_off() {
+  local dir bits owner
+  while read -r _ dir bits owner _; do
+    [ "$(stat -c '%U %a' "$dir" 2>/dev/null)" = "$owner ${bits#0}" ] || echo "$dir: expected $owner's with mode $bits"
+  done < <(settings_of "$1")
+}
+
 problems=()
 check() {
   bash "$TREE/common/install/prereq.sh" check --hindsight >/dev/null \
@@ -124,6 +135,11 @@ check() {
     || problems+=("$UNITS/hindsight-backup.service: differs from the code")
   cmp -s "$HS/hindsight-backup.sh" "$BACKUP" || problems+=("$BACKUP: differs from the code")
   [ -d "$DUMPS" ] || problems+=("$DUMPS: no dump directory (backup_dir in host.json)")
+  cmp -s "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES" || problems+=("$TMPFILES: differs from the code")
+  local off
+  while IFS= read -r off; do
+    problems+=("$off — the plugin's shared folder, hindsight_setup.sh install makes it")
+  done < <(folders_off "$HS/hindsight-plugin.tmpfiles.conf")
   systemctl is-active --quiet hindsight-worker.service || problems+=("hindsight-worker is not running")
   if systemctl is-active --quiet hindsight-api.service; then
     curl -fsS -m 10 -o /dev/null "$HEALTH" || problems+=("hindsight-api does not answer on $HEALTH")
@@ -252,6 +268,10 @@ install_all() {
     [ -d "$(dirname "$DUMPS")" ] || install -d -o root -g root -m 0755 "$(dirname "$DUMPS")"
     install -d -o postgres -g postgres -m 0700 "$DUMPS"
   fi
+  # the plugin's shared temp folders: root's and open to every agent now and after every boot (a folder an agent
+  # already made its own is taken over, its entries stay)
+  put_plain "$HS/hindsight-plugin.tmpfiles.conf" "$TMPFILES" 0644
+  systemd-tmpfiles --create "$TMPFILES"
   systemctl daemon-reload
   systemctl enable --now hindsight-api.service hindsight-worker.service hindsight-backup.timer
   # a running server reads its env at start: the settings just added take effect only now

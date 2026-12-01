@@ -39,7 +39,20 @@ was mostly cancelled, and Hindsight pauses the scheduled refresh of a page whose
 refresh succeeds (the worker's log: `… up-to-date, N paused`). A bank shared by several repositories should reach
 them all the same way (all through `mapPathToBank`, or none): the plugin scopes the five base pages to the
 repository's name when it resolves the bank by the folder and to the bank's id when a mapping does, so two ways
-rewrite the pages back and forth and each rewrite rebuilds all five. Internal model spend
+rewrite the pages back and forth and each rewrite rebuilds all five.
+
+The plugin keeps a session's cache in `/tmp/hindsight-claude-code` and the lease of its background engine in
+`/tmp/hindsight-coding-agent/deepen` — paths in the shared temp folder that do not name the user. Left to the
+plugin, the first agent to start after a boot owned both, and every other agent's plugin kept no cache and never ran
+its engine: its log said `another run holds the lease` at each session start, a new bank got no base pages and a
+changed `pageTriggerCron` never reached the pages. `hindsight_setup.sh install` makes the folders root's, open to
+every agent and sticky, now and after every boot (`/etc/tmpfiles.d/digipaddock-hindsight.conf`); `check` names
+one that is off. The lease stays one for the host: two agents of one bank do not run the engine at once, and a lease
+whose owner died is taken over by that agent's next session or removed after a day. A cache file holds a
+session's turn count, its page list and the memory text the plugin injected — readable by the other agents, who
+read the same memory from the server with the host's key.
+
+Internal model spend
 comes separately from `kd-usage`'s ledger over seven calendar days in the ledger's UTC+03:00 timezone,
 including today. The ledger is updated daily; absent and partial days keep their coverage labels. This is
 not a count of agent memory accesses, and subscription usage is not an additional API invoice.
