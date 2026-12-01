@@ -28,10 +28,13 @@ HOST_JSON = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "host", "host.json"
 )
 HOST_KEYS = (
-    "stage_alias", "stage_ip", "prod_alias", "forge_host", "forge_ssh_url", "forge_api",
+    "stage_alias", "stage_ip", "forge_host", "forge_ssh_url", "forge_api",
     "cabinet_host", "cabinet_origin", "docs_dir", "mirror_remote", "forge_owner", "dev_email",
     "forge_dev_user", "forge_merge_user", "forge_review_user", "forge_import_user", "owner_language",
 )
+# Host values a host.json may leave out with no default: a key it names is of its HOST_SHAPES shape, a key it leaves
+# out is not in load_host() (get() it). prod_alias — the production server; a deployment of one server has none.
+HOST_OPTIONAL = ("prod_alias",)
 # Host values a host.json may leave out: their default. backup_dir — where the host's own dumps go (the Hindsight
 # database), the directory a deployment's backup mirror takes. mirror_author — the author and committer of the
 # snapshot commits kd-mirror publishes ("Name <email>").
@@ -192,7 +195,8 @@ def _derived(host):
 
 def load_host(path=None):
     """The deployment values of this release tree: every key of HOST_KEYS is a string of its HOST_SHAPES shape,
-    a key of HOST_DEFAULTS is one or takes its default, memory_banks maps agent names to bank ids."""
+    a key of HOST_DEFAULTS is one or takes its default, a key of HOST_OPTIONAL is one or is absent, memory_banks
+    maps agent names to bank ids."""
     source = path or host_json_path()
     try:
         with open(source, encoding="utf-8") as f:
@@ -211,7 +215,7 @@ def load_host(path=None):
     data = dict(data)
     for key, default in HOST_DEFAULTS.items():
         data.setdefault(key, default)
-    for key in HOST_KEYS + tuple(HOST_DEFAULTS):
+    for key in HOST_KEYS + tuple(HOST_DEFAULTS) + tuple(k for k in HOST_OPTIONAL if k in data):
         value = data[key]
         if not isinstance(value, str) or not _shaped(key, value):
             raise NamingError("{}: {} has not the shape of a {} value: {!r}".format(source, key, key, str(value)[:80]))
@@ -349,14 +353,15 @@ def _resolve(match, prefix, host):
     if key is not None:
         if host[0] is None:
             host[0] = load_host()
-        if key not in HOST_KEYS + tuple(HOST_DEFAULTS) + HOST_DERIVED:
+        if key not in HOST_KEYS + tuple(HOST_DEFAULTS) + HOST_OPTIONAL + HOST_DERIVED:
             raise NamingError("unknown host key {!r}".format(key))
         if key in HOST_DERIVED:  # from its source, whoever built the mapping
             value = _derived(host[0])
         else:
             value = host[0].get(key, HOST_DEFAULTS.get(key))
         if not isinstance(value, str):
-            raise NamingError("unknown host key {!r}".format(key))
+            raise NamingError("no value for host key {!r}".format(key) if key in HOST_OPTIONAL
+                              else "unknown host key {!r}".format(key))
         return value
     if role == "base":
         return base_user(prefix)
@@ -385,9 +390,9 @@ def main(argv):
                 sys.stdout.write(rewrite(render(f.read())))
             return 0
         if len(argv) == 2 and argv[0] == "host":
-            if argv[1] not in HOST_KEYS + tuple(HOST_DEFAULTS) + HOST_DERIVED:
+            if argv[1] not in HOST_KEYS + tuple(HOST_DEFAULTS) + HOST_OPTIONAL + HOST_DERIVED:
                 raise NamingError("unknown host key {!r}".format(argv[1]))
-            print(load_host()[argv[1]])
+            print(load_host().get(argv[1]) or "")  # an optional key left out, a derived one without its source: empty
             return 0
         if len(argv) == 2 and argv[0] == "cmd":
             if not re.match(CANON_COMMANDS + r"-[a-z0-9][a-z0-9-]*\Z", argv[1]):

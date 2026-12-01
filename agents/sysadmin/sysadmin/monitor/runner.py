@@ -307,6 +307,12 @@ def _wg_server(cfg, server) -> bool:
     return server in cfg["vpn_nodes"] or server in cfg["security"]["wg_servers"]
 
 
+def _runs(cfg, section, server) -> bool:
+    """Whether a product section's checks (heartbeat, mysql, backup, monitoring) run on ``server``: the config has
+    the section and names that server. A deployment without the application and its database leaves them out."""
+    return isinstance(cfg.get(section), dict) and server == cfg[section].get("server")
+
+
 def _auth_argv(cfg, server, journal: bool, n: int) -> List[str]:
     if journal or server in cfg["security"]["journal_servers"]:
         return ["journalctl", "_COMM=sshd", "+", "_COMM=sshd-session", "-n", str(n), "--no-pager", "-o", "short-iso"]
@@ -617,15 +623,15 @@ def _jobs(ctx: _Ctx, server, shift) -> List[Callable[[], List[CheckResult]]]:
     add(["cores"], lambda: _cores(ctx, server))
     if server in cfg["vpn_nodes"]:
         simple("wg", ["wg", "show", "all", "latest-handshakes"], checks.wg)
-    if server == cfg["heartbeat"]["server"]:
+    if _runs(cfg, "heartbeat", server):
         simple("heartbeat", ["mysql", "-N", "-e", HEARTBEAT_SQL.format(cfg["heartbeat"]["table"])], checks.heartbeat, aliases=ctx.aliases)
-    if server == cfg["mysql"]["server"]:
+    if _runs(cfg, "mysql", server):
         add(["mysql"], lambda: _mysql(ctx, server))
     if server in cfg["certs"]["servers"]:
         simple("certs", ["certbot", "certificates"], checks.certs)
-    if server == cfg["backup"]["server"]:
+    if _runs(cfg, "backup", server):
         simple("backup", ["ls", "-l", "--time-style=+%s", cfg["backup"]["path"]], checks.backup)
-    if server == cfg["monitoring"]["server"]:
+    if _runs(cfg, "monitoring", server):
         add(["monitoring_alive", "monitoring_file"], lambda: _monitoring(ctx, server))
         simple("consumers", ["mysql", "-N", "-e", CONSUMERS_SQL.format(cfg["monitoring"]["consumers_table"])], checks.consumers)
     return jobs
@@ -638,15 +644,15 @@ def _planned_names(cfg, server) -> List[str]:
         names.append("wgpeers")
     if server in cfg["vpn_nodes"]:
         names.append("wg")
-    if server == cfg["heartbeat"]["server"]:
+    if _runs(cfg, "heartbeat", server):
         names.append("heartbeat")
-    if server == cfg["mysql"]["server"]:
+    if _runs(cfg, "mysql", server):
         names.append("mysql")
     if server in cfg["certs"]["servers"]:
         names.append("certs")
-    if server == cfg["backup"]["server"]:
+    if _runs(cfg, "backup", server):
         names.append("backup")
-    if server == cfg["monitoring"]["server"]:
+    if _runs(cfg, "monitoring", server):
         names += ["monitoring_alive", "monitoring_file", "consumers"]
     return names
 

@@ -673,7 +673,10 @@ def test_deploy_installs_only_a_list_of_a_catalog_the_cabinet_loads():
     (application roots, accounts, units of the server, no test environment on production) are checked first."""
     block = _envs_block()
     assert "from kd import admin_operations as ops" in block
-    assert "ops.Catalog.from_dict(" in block and "protected=(sys.argv[1],)" in block and '" "$PROD"' in block
+    assert "ops.Catalog.from_dict(" in block and '" "$PROD"' in block
+    # an empty PROD (a deployment without production, KD-9512) protects no server
+    assert "protected=tuple(a for a in sys.argv[1:2] if a)" in block
+    assert '[ -n "$PROD" ] && [ "$target" = "$PROD" ]' in block
     assert block.index("ops.Catalog.from_dict(") < block.index('--test-envs "$target"')
     assert "is not a catalog the cabinet loads" in block
 

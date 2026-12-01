@@ -1,0 +1,149 @@
+{
+  "close_after": 3,
+  "repeat_window_days": 7,
+  "quiet_hours": {
+    "start": "23:00",
+    "end": "08:00"
+  },
+  "morning_at": "08:00",
+  "max_wakes_per_hour": 6,
+  "fallback_after_min": 30,
+  "parallel": 4,
+  "tick_budget_s": 200,
+  "call_timeout_s": 30,
+  "message_max_chars": 3500,
+  "external_text_max": 200,
+  "unreachable_after": 3,
+  "critical_unreachable": [
+    "example-stage"
+  ],
+  "home_server": "example-stage",
+  "every_min": {
+    "certs": 360,
+    "sec": 60,
+    "ports": 60,
+    "wgpeers": 60,
+    "updates": 1440,
+    "reboot": 1440,
+    "autoupdates": 1440,
+    "eol": 1440,
+    "cores": 1440
+  },
+  "disk_pct": {
+    "warn": 85,
+    "crit": 95
+  },
+  "mem_available_pct": {
+    "warn": 10,
+    "crit": 5
+  },
+  "mem_available_mb": {},
+  "mem_psi": {
+    "some_avg300": 10,
+    "full_avg60": 5
+  },
+  "swap_io": {
+    "warn_pages_s": 1000,
+    "window_min": 10
+  },
+  "units_ignore": [
+    "digipaddock-monitor.service",
+    "digipaddock-alert@*.service"
+  ],
+  "units_confirm": [
+    "cron-*"
+  ],
+  "units_required": {
+    "example-stage": [
+      "hindsight-api.service",
+      "hindsight-worker.service",
+      "postgresql@18-main.service",
+      "digipaddock-cabinet.socket",
+      "digipaddock-cabinet-http.socket",
+      "digipaddock-cabinet-push.service",
+      "digipaddock-session-host.socket",
+      "digipaddock-review.socket",
+      "digipaddock-board-sync.path",
+      "digipaddock-board-sync.timer",
+      "digipaddock-board-watch.timer",
+      "digipaddock-board-deliver.timer",
+      "digipaddock-repo-sync.timer",
+      "digipaddock-cabinet-export.timer",
+      "digipaddock-usage.timer"
+    ]
+  },
+  "units_required_after": 2,
+  "wg_stale_min": 5,
+  "vpn_nodes": [],
+  "certs": {
+    "servers": [
+      "example-stage"
+    ],
+    "warn_days": 14,
+    "crit_days": 3
+  },
+  "security": {
+    "critical_servers": [
+      "example-stage"
+    ],
+    "auth_log_lines": 1500,
+    "auth_log_lines_max": 6000,
+    "pending_ips_max": 5,
+    "journal_servers": [],
+    "dnf_servers": [],
+    "wg_servers": [],
+    "critical_packages": [
+      "openssh-server",
+      "openssl",
+      "libssl*",
+      "linux-image-*",
+      "sudo",
+      "libc6",
+      "nginx*",
+      "systemd",
+      "kernel*",
+      "glibc*",
+      "openssl-libs*"
+    ],
+    "updates": {
+      "warn_days": 3,
+      "critical_warn_days": 1,
+      "critical_any_days": 7,
+      "crit_days": 7
+    },
+    "reboot_warn_days": 7,
+    "eol": {
+      "warn_days": 90,
+      "dates": {
+        "ubuntu": {
+          "20.04": "2025-05-31",
+          "22.04": "2027-04-30",
+          "24.04": "2029-04-30",
+          "26.04": "2031-04-30"
+        },
+        "debian": {
+          "11": "2026-08-31",
+          "12": "2028-06-30"
+        },
+        "almalinux": {
+          "8": "2029-03-01",
+          "9": "2032-05-31"
+        }
+      }
+    },
+    "load": {
+      "warn_x": 2,
+      "crit_x": 4,
+      "streak": 3
+    },
+    "units_ignore": [
+      "snap-*.mount",
+      "snap.*"
+    ],
+    "ports_ignore": [],
+    "health_after": 3,
+    "snapshot_history_days": 30,
+    "expect_max_min": 120,
+    "plan_windows": true
+  }
+}

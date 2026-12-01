@@ -72,6 +72,19 @@ def test_the_occasional_references_are_playbooks_the_instruction_points_to():
 DEPLOYMENT_ROOM = 10 * 1024  # bytes: a table of 14 servers is 7.5 KiB larger than servers.example.md
 
 
+def test_the_instruction_renders_for_a_deployment_of_one_server():
+    """overlay.py init's host.json has no prod_alias and its servers.md one server: the role text names no host
+    value a deployment may leave out (KD-9512)."""
+    host = naming.load_host(str(REPO / "host" / "host.single.example.json"))
+    text = agent_text.render_instructions(
+        agent_text.TEMPLATE_PATH.read_text(encoding="utf-8"), ROLE_MD, agent="sysadmin", owner_language="en",
+        board_write=True, bank=agent_text.memory_bank("sysadmin"), host=host,
+        include=lambda relative: (REPO / relative.replace(".md", ".single.example.md")).read_text(encoding="utf-8"))
+    assert "this deployment has no production server" in text and "{{" not in text
+    for key in naming.HOST_OPTIONAL:
+        assert "{{host." + key + "}}" not in ROLE_MD
+
+
 def test_modes_cannot_skip_approval():
     # dontAsk refuses what default would ask the owner
     assert PERMS["defaultMode"] == "dontAsk"
@@ -206,7 +219,7 @@ def test_claude_md_config_ini_exception_names():
 
 def test_claude_md_quotes_and_sql_literals():
     assert "OUTSIDE the single quotes" in CLAUDE_MD
-    assert """ssh-ro example-prod mysql -e "SELECT … WHERE status='failed'\"""" in CLAUDE_MD
+    assert """ssh-ro node-a mysql -e "SELECT … WHERE status='failed'\"""" in CLAUDE_MD
     assert "ssh-ro example-stage 'ss -tn ( dport = :443 )'" in CLAUDE_MD
     # an unquoted path or «=» after ssh-ro is a card for the owner; the hook refuses that form
     assert "ONE argument in single quotes" in CLAUDE_MD and "`ssh-ro example-stage 'cat /etc/passwd'`" in CLAUDE_MD
@@ -584,7 +597,8 @@ def test_claude_md_approved_plan_and_critical_action():
                    "kd-admin-propose-action --task KD-<n> --file tmp/cards/KD-<n>/action.json",
                    "Claude Code refuses a command line with `[…-…]` inside", "need no escaping",
                    "kd-admin-critical --task KD-<n> --action <id>", "The cabinet decision is the only approval",
-                   "`service.restart`", "`package.install`", "15 minutes", "example-prod last"):
+                   "`service.restart`", "`package.install`", "15 minutes", "production last",
+                   "the inventory's `prod` server; a deployment may have none"):
         assert phrase in tools, phrase
     board = _section("Board")
     assert "opens his decision in the cabinet" in board and "[board] KD-<n> assigned to you" in board
@@ -613,7 +627,7 @@ def test_claude_md_part_outside_the_role_becomes_a_linked_card():
     one message, no options to choose from; reading needs nobody's permission; prod changes stay the sysadmin's."""
     board = _section("Board")
     for phrase in ("**A part of your task that is not yours**", "do not ask the owner what to do",
-                   "A change on example-prod is yours", "never call it the owner's zone",
+                   "A change on production is yours", "never call it the owner's zone",
                    # no ops project — the owner's part stays in admin, BOSS assigns it to @owner
                    'kd-task create "<title>" --project admin --to @boss --label from:sysadmin --label server:<alias> '
                    '--description "Из KD-<n>, часть владельца: …"',

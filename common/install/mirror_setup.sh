@@ -48,7 +48,7 @@ check() {
   [ ! -e "$KEYS/disabled" ] || problems+=("the mirror is disabled ($KEYS/disabled)")
   local unit
   for unit in digipaddock-mirror.service digipaddock-mirror.timer; do
-    kd_render "$REPO/common/systemd/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
   done
   systemctl is-enabled --quiet digipaddock-mirror.timer || problems+=("digipaddock-mirror.timer is disabled")
   systemctl is-active --quiet digipaddock-mirror.timer || problems+=("digipaddock-mirror.timer is not running")

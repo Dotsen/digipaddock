@@ -5,6 +5,7 @@
 # kd_cmd kd-<word>                       print the host's name of a command the repository spells kd-<word>
 #   kd_names                               print "<prefix> <commands> <cards>" of this host
 #   kd_install_rendered <src> <dst> <mode> render and install root:root
+#   kd_rendered_same <src> <dst>           0 — <dst> is <src> rendered byte for byte; a missing <dst> differs
 #   kd_factory_host                        0 — this is the factory host: stage_ip of host.json on an interface, or
 #                                          behind NAT (host/install.json behind_nat) cabinet_host resolving to it
 KD_NAMING_PY=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." >/dev/null && pwd -P)/kd/naming.py
@@ -32,6 +33,16 @@ kd_install_rendered() {
   local tmp rc=0
   tmp=$(mktemp) || return 1
   { kd_render "$1" > "$tmp" && install -o root -g root -m "$3" "$tmp" "$2"; } || rc=1
+  rm -f "$tmp"
+  return $rc
+}
+# through a file, not a pipe into cmp: cmp leaves early (no <dst>, the first difference) and the render's python
+# would die writing into the closed pipe with a BrokenPipeError
+kd_rendered_same() {
+  local tmp rc=0
+  [ -f "$2" ] || return 1
+  tmp=$(mktemp) || return 1
+  { kd_render "$1" > "$tmp" && cmp -s "$tmp" "$2"; } || rc=1
   rm -f "$tmp"
   return $rc
 }

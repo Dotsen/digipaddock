@@ -64,7 +64,9 @@ _TABLE = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 def _check_tables(cfg) -> None:
     for section, key in APP_TABLES:
-        value = cfg.get(section, {}).get(key)
+        if section not in cfg:  # no application on this deployment: its checks run nowhere
+            continue
+        value = cfg[section].get(key) if isinstance(cfg[section], dict) else None
         if not isinstance(value, str) or not _TABLE.fullmatch(value):
             raise ValueError(f"{section}.{key}: нужно имя таблицы (буквы, цифры, _), а не {value!r}")
 

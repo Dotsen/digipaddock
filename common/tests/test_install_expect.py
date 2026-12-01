@@ -11,12 +11,15 @@ ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT / "common" / "install" / "lib" / "expect.sh"
 
 
-def run(tmp_path, uid="0", begin_rc=0, env_open=""):
+def run(tmp_path, uid="0", begin_rc=0, env_open="", full=False):
     log = tmp_path / "log"
     script = f"""
 . "{LIB.as_posix()}"
 id() {{ echo {uid}; }}
-kd_expect_monitor() {{ echo "monitor $1 $2" >> "{log.as_posix()}"; [ "$1" = end ] || return {begin_rc}; }}
+kd_expect_monitor() {{
+  echo "monitor $1 $2" >> "{log.as_posix()}"; echo "monitor says $1"; echo "monitor refuses $1" >&2
+  [ "$1" = end ] || return {begin_rc}
+}}
 kd_expect_run "lbl x" bash -c 'echo "child $KD_EXPECT_OPEN" >> "{log.as_posix()}"; exit 3'
 echo "rc=$?" >> "{log.as_posix()}"
 """
@@ -26,7 +29,8 @@ echo "rc=$?" >> "{log.as_posix()}"
         else {k: v for k, v in os.environ.items() if k != "KD_EXPECT_OPEN"}
     )
     p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
-    return log.read_text(encoding="utf-8").splitlines(), p.stderr
+    lines = log.read_text(encoding="utf-8").splitlines()
+    return (lines, p.stdout, p.stderr) if full else (lines, p.stderr)
 
 
 @pytest.mark.skipif(
@@ -49,6 +53,45 @@ def test_window_never_blocks_the_install(tmp_path):
     assert run(tmp_path, env_open="1")[0] == ["child 1", "rc=3"]
     (tmp_path / "log").unlink()
     assert run(tmp_path, uid="1000")[0] == ["child ", "rc=3"]  # not root — no window
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not os.path.exists("/usr/bin/python3"), reason="POSIX shell"
+)
+def test_window_passes_the_monitors_own_lines_on(tmp_path):
+    lines, out, err = run(tmp_path, full=True)
+    assert lines[-1] == "rc=3" and "monitor says begin" in out
+    assert "monitor refuses begin" in err and "did not open" not in err
+    (tmp_path / "log").unlink()
+    lines, out, err = run(tmp_path, begin_rc=1, full=True)
+    assert "monitor refuses begin" in err and "did not open" in err
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not os.path.exists("/usr/bin/python3"), reason="POSIX shell"
+)
+def test_a_host_the_monitor_does_not_watch_is_one_plain_line(tmp_path):
+    # a fresh host before deploy_target.sh: no window, nothing to warn about — the alerts it would warn of never come
+    lines, out, err = run(tmp_path, begin_rc=4, full=True)
+    assert lines == ["monitor begin lbl x", "child 1", "rc=3"]
+    assert err == ""  # neither the monitor's refusal nor the warning
+    note = out.splitlines()[-1]
+    assert "not watched yet" in note and "deploy_target.sh" in note
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not os.path.exists("/usr/bin/python3"), reason="POSIX shell"
+)
+def test_no_monitor_or_no_sysadmin_is_not_watched(tmp_path):
+    # the monitor's command or the sysadmin's user is not there yet: exit 4 without running anything
+    script = f"""
+. "{LIB.as_posix()}"
+kd_cmd() {{ echo kd-monitor-absent-{tmp_path.name}; }}
+kd_expect_monitor begin x; echo "rc=$?"
+[ -x /usr/local/bin/kd-monitor-absent-{tmp_path.name} ] || echo absent
+"""
+    p = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert p.stdout.splitlines() == ["rc=4", "absent"]
 
 
 def test_root_installers_open_the_window():

@@ -84,6 +84,14 @@ def test_production_last_is_accepted():
     assert a.servers == ("node-c", "example-prod")
 
 
+def test_a_deployment_without_production_keeps_no_server_for_last(monkeypatch):
+    """No prod_alias in host.json (KD-9512): production() is None and no order is imposed."""
+    monkeypatch.setattr(admin_action.naming, "load_host", lambda: {"stage_alias": "example-stage"})
+    assert admin_action.production() is None
+    a = validate(action(servers=["example-prod", "node-c"]), servers=("node-c", "example-prod"))
+    assert a.servers == ("example-prod", "node-c")
+
+
 def test_denylisted_command_cannot_be_proposed():
     deny = lambda command, alias: ("users", "users are owner-only") if "usermod" in command else None  # noqa: E731
     with pytest.raises(ops.ProposalError, match="denied by rule users"):

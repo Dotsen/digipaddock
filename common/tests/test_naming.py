@@ -292,6 +292,26 @@ def test_load_host_takes_the_example_and_the_fixture():
         assert naming.load_host(str(path))["schema_version"] == 1
 
 
+def test_a_host_without_production_loads_and_says_so(monkeypatch, tmp_path):
+    """prod_alias is optional (KD-9512): a deployment of one server has none — load_host leaves it out, the shell
+    reads it empty, a token naming it fails closed; given, it keeps its shape (the parametrized test above)."""
+    data = json.loads((ROOT / "common/tests/fixtures/host/host.json").read_text("utf-8"))
+    del data["prod_alias"]
+    path = tmp_path / "host.json"
+    path.write_text(json.dumps(data))
+    assert "prod_alias" not in naming.load_host(str(path))
+    assert "prod_alias" not in naming.load_host(str(ROOT / "host/host.single.example.json"))
+    monkeypatch.setenv("KD_HOST_JSON", str(path))
+    with pytest.raises(naming.NamingError, match="no value for host key 'prod_alias'"):
+        naming.render("@host:prod_alias@")
+    script = subprocess.run([sys.executable, "-I", str(ROOT / "common/kd/naming.py"), "host", "prod_alias"],
+                            capture_output=True, text=True, timeout=30, env={**os.environ, "KD_HOST_JSON": str(path)})
+    assert (script.returncode, script.stdout) == (0, "\n")
+    (tmp_path / "null.json").write_text(json.dumps({**data, "prod_alias": None}))
+    with pytest.raises(naming.NamingError, match="prod_alias"):
+        naming.load_host(str(tmp_path / "null.json"))
+
+
 def test_host_json_follows_env(monkeypatch, tmp_path):
     data = json.loads((ROOT / "common/tests/fixtures/host/host.json").read_text("utf-8"))
     data["stage_alias"] = "other-stage"

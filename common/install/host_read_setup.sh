@@ -112,7 +112,7 @@ check() {
       'import os,sys; [print(p) for p in sys.stdin.read().split("\0") if p and os.access(p, os.R_OK)]')
   while read -r p; do [ -z "$p" ] || problems+=("$observe can read $p"); done <<< "$readable"
   [ "$(stat -c '%U:%G %a' "$AUDIT_DIR" 2>/dev/null)" = "$base:$base 700" ] || problems+=("$AUDIT_DIR: not $base:$base 700")
-  kd_render "$REPO/common/logrotate/digipaddock-permission" | cmp -s - "$AUDIT_ROTATE" || problems+=("$AUDIT_ROTATE: differs from the code")
+  kd_rendered_same "$REPO/common/logrotate/digipaddock-permission" "$AUDIT_ROTATE" || problems+=("$AUDIT_ROTATE: differs from the code")
   if [ -e "$STATE" ]; then
     [ "$(stat -c '%U:%G %a' "$STATE")" = "root:root 644" ] || problems+=("$STATE: not root:root 644")
     /usr/bin/python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d["disabled"], list)' "$STATE" \

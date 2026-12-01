@@ -182,14 +182,14 @@ check() {
   [ "$(cat "$WEB/.source.sha256" 2>/dev/null || true)" = "$(sources_sha)" ] || problems+=("$WEB/dist: not built from this code")
   local unit code
   for unit in $CABINET_UNITS; do
-    kd_render "$REPO/common/systemd/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
   done
   for unit in $ENABLED; do
     systemctl is-enabled --quiet "$unit" || problems+=("$unit is disabled")
     systemctl is-active --quiet "$unit" || problems+=("$unit is not running")
   done
   for unit in digipaddock-cabinet-proxy.conf digipaddock-cabinet-headers.conf; do
-    cmp -s <(kd_render "$REPO/common/nginx/$unit") "/etc/nginx/$unit" || problems+=("/etc/nginx/$unit: differs from the code")
+    kd_rendered_same "$REPO/common/nginx/$unit" "/etc/nginx/$unit" || problems+=("/etc/nginx/$unit: differs from the code")
   done
   grep -qsF "root $WEB/dist;" "$NGINX_SITE" || problems+=("nginx: the site does not serve the cabinet ($NGINX_SITE)")
   runuser -u "$base" -- "$CABINET_LINK" cards >/dev/null || problems+=("kd-cabinet cards as $base does not answer")

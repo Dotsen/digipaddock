@@ -66,7 +66,7 @@ check() {
   id "$cabinet" >/dev/null 2>&1 || problems+=("no user $cabinet — the cabinet is not installed")
   local unit
   for unit in digipaddock-transcribe.socket digipaddock-transcribe@.service; do
-    kd_render "$REPO/common/systemd/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
   done
   systemctl is-enabled --quiet digipaddock-transcribe.socket || problems+=("digipaddock-transcribe.socket is disabled")
   systemctl is-active --quiet digipaddock-transcribe.socket || problems+=("digipaddock-transcribe.socket is not running")

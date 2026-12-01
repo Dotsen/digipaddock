@@ -54,9 +54,9 @@ only secrets and host state.
 | Path | What |
 |---|---|
 | `host/` (any file) | `host.json`, `overlay.json`, the private scanner's list and other host values |
-| `agents/sysadmin/inventory.json` | servers of the deployment, with `home` — the alias of the factory's own host; a server's `data_databases` are the databases `kd-data` reads there, `data_hidden_columns` (`<db>.<table>.<column>`) the secret columns beyond the name rule |
-| `agents/sysadmin/monitor/config.json` | monitor settings per server |
-| `agents/sysadmin/operations.json` | the sysadmin's catalogue of typed operations; `verbs` lists `script` to allow plan steps of exact text — the legacy `shell` is dropped when the catalog loads. `apps` names the project environments whose own steps a plan may carry (the verbs `app.tool`, `app.flag`, `service.reload`): per environment its `server`, the application's `user` (never root or an account of the platform) and `dir` (under `/var/www`, `/opt` or `/srv`, outside the platform's trees), its `python` (`python3` or a path inside `dir`) with the `tools` it may run (`.py` scripts inside `dir`) and/or, for a PHP application, `php` (the system's, by its bare name) with the `spark` commands a step may run, and, optionally, `flags` — for an env file `{"file": ".env", "format": "env", "keys": {"<KEY>": ["<value>", …]}}`, the keys a step may set and the plain-word values each may take; for an ini file `flags` — the config `file` and the `sections` whose `…_enabled` switches may be set; the example file shows one. `"test": true` marks the environment as a test one — a plan made only of such environments' steps runs without the owner's signature (never on `prod_alias`: the catalog does not load) — `reload` lists the units of its server such a plan may reload, and `read` lists directories of its tree (relative, such as `logs/api_journal`) the sysadmin reads whole through the read-only gate, whatever the application's own file modes (the gate's forbidden paths still apply; `zcat`/`zgrep` read the `.gz` archives there too); `deploy_target.sh <alias>` carries the server's test environments to it, so a changed mark takes effect there only after that run |
+| `agents/sysadmin/inventory.json` | servers of the deployment, with `home` — the alias of the factory's own host — and, optionally, `prod` — the production server's, last in a group `ssh-exec` (a deployment without production leaves it out); a server's `data_databases` are the databases `kd-data` reads there, `data_hidden_columns` (`<db>.<table>.<column>`) the secret columns beyond the name rule |
+| `agents/sysadmin/monitor/config.json` | monitor settings per server; the application's sections `heartbeat`, `mysql`, `backup` and `monitoring` are optional — a deployment without the application and its database leaves them out, and their checks run nowhere |
+| `agents/sysadmin/operations.json` | the sysadmin's catalogue of typed operations; `verbs` lists `script` to allow plan steps of exact text — the legacy `shell` is dropped when the catalog loads. `apps` names the project environments whose own steps a plan may carry (the verbs `app.tool`, `app.flag`, `service.reload`): per environment its `server`, the application's `user` (never root or an account of the platform) and `dir` (under `/var/www`, `/opt` or `/srv`, outside the platform's trees), its `python` (`python3` or a path inside `dir`) with the `tools` it may run (`.py` scripts inside `dir`) and/or, for a PHP application, `php` (the system's, by its bare name) with the `spark` commands a step may run, and, optionally, `flags` — for an env file `{"file": ".env", "format": "env", "keys": {"<KEY>": ["<value>", …]}}`, the keys a step may set and the plain-word values each may take; for an ini file `flags` — the config `file` and the `sections` whose `…_enabled` switches may be set; the example file shows one. `"test": true` marks the environment as a test one — a plan made only of such environments' steps runs without the owner's signature (never on `prod_alias`, when the deployment has one: the catalog does not load) — `reload` lists the units of its server such a plan may reload, and `read` lists directories of its tree (relative, such as `logs/api_journal`) the sysadmin reads whole through the read-only gate, whatever the application's own file modes (the gate's forbidden paths still apply; `zcat`/`zgrep` read the `.gz` archives there too); `deploy_target.sh <alias>` carries the server's test environments to it, so a changed mark takes effect there only after that run |
 | `agents/sysadmin/playbooks/security.md` | security playbook naming real hosts |
 | `agents/sysadmin/servers.md` | server table included into the sysadmin's instructions |
 | `common/install/forgejo_known_hosts` | SSH host keys of the forge |
@@ -68,7 +68,10 @@ text, without an executable bit or a `#!` line. Anything else there refuses the 
 host and nothing runs them.
 
 The code repository ships `*.example.*` stand-ins for the `host/` files and the sysadmin's files
-(inventory, servers, security playbook); the closed scanner's list starts from
+(inventory, servers, security playbook) — a deployment with production, an application and several servers — and
+`*.single.example.*` for a deployment of one server, the factory's own host, without production or an application
+with a database (`host.json`, the inventory, the monitor's config, the operations catalog, `servers.md`); the
+closed scanner's list starts from
 `host/private_scan.example.json`. The closed scanner itself is code (`common/kd/private_scan.py`);
 an older overlay's `scripts/private_scan.py` is no longer an overlay path, and a release tool that
 has this rule never runs it. The forge's known hosts are the deployment's own.
@@ -115,13 +118,14 @@ The code supports overlay schemas `kd.overlay.OVERLAY_SCHEMA_MIN..OVERLAY_SCHEMA
 Schema 1; every key is a non-empty string. Repository files refer to a key as `@host:<key>@`
 (units, nginx templates, managed settings, capability registries — rendered by `kd.naming.render`)
 or `{{host.<key>}}` (agent instructions and playbooks). Shell installers read one value with
-`python3 -I common/kd/naming.py host <key>`. A missing key or a wrong type fails closed.
+`python3 -I common/kd/naming.py host <key>`. A missing key or a wrong type fails closed; an optional key left out
+reads as empty in the shell, and no repository file refers to it as a token.
 
 | Key | Meaning | Example |
 |---|---|---|
 | `stage_alias` | SSH alias of the factory's host | `example-stage` |
 | `stage_ip` | its public address (installers check they run on it) | `203.0.113.10` |
-| `prod_alias` | alias of the production server | `example-prod` |
+| `prod_alias` | alias of the production server; optional — a deployment without production leaves it out, and the rules that keep production last or out of the test environments do not apply | `example-prod` |
 | `forge_host` | host name of the forge (Forgejo) | `forge.example.test` |
 | `forge_ssh_url` | SSH clone URL, `{repo}` = `owner/name` | `ssh://git@forge.example.test/{repo}.git` |
 | `forge_api` | forge API base | `https://forge.example.test/api/v1` |
@@ -137,7 +141,22 @@ or `{{host.<key>}}` (agent instructions and playbooks). Shell installers read on
 | `mirror_author` | author and committer of the snapshot commits on the public mirror, `Name <email>`; optional, `DigiPaddock <mirror@localhost>` by default | `DigiPaddock <mirror@example.test>` |
 | `backup_dir` | where the host's own dumps go (`<backup_dir>/hindsight`), the directory a backup mirror takes; optional, `/var/backups/digipaddock` by default | `/srv/backups/db` |
 
-See `host/host.example.json`.
+See `host/host.example.json` (with production) and `host/host.single.example.json` (one server).
+
+## A deployment of one server
+
+The smallest deployment is the factory's own host alone: no production server and no application with a database.
+`overlay.py init` writes it — the `*.single.example.*` files where there is one:
+
+- `host/host.json` without `prod_alias`;
+- `agents/sysadmin/inventory.json` with `home` and its one server, no `prod`;
+- `agents/sysadmin/monitor/config.json` without `heartbeat`, `mysql`, `backup` and `monitoring`, every server list
+  naming the home server only;
+- `agents/sysadmin/operations.json` with the home server's units and no `apps`;
+- `agents/sysadmin/servers.md` — a table of one server.
+
+Production or an application added later is a key and a section added to these files (the `*.example.*` files show
+them); nothing else changes.
 
 ## `host/install.json` and `host/projects.json`
 
@@ -171,7 +190,7 @@ Optional. SSH public keys, in `ssh-keygen -Y` allowed-signers format, of who sig
 ## Checking an overlay
 
 ```sh
-python3 -I common/kd/overlay.py init <dir>    # a new overlay from the examples
+python3 -I common/kd/overlay.py init <dir>    # a new overlay of one server from the examples
 python3 -I common/kd/overlay.py check <dir>   # what a release would refuse, before pushing it
 ```
 
@@ -179,7 +198,7 @@ python3 -I common/kd/overlay.py check <dir>   # what a release would refuse, bef
 hosts, the closed scanner's list (`host/private_scan.json`), and a list still holding the example's literals
 (the code tree's own example names them, so every release would be refused); a file of an allowed path that is not
 data (an executable, a script) is an error. `init` writes every file that has an example (the `host/` files, the
-sysadmin's) under its overlay name and lists the rest. `bootstrap.sh check` runs the same `check` on the release tree.
+sysadmin's) under its overlay name — its one-server variant where there is one — and lists the rest. `bootstrap.sh check` runs the same `check` on the release tree.
 
 ## Compatibility
 

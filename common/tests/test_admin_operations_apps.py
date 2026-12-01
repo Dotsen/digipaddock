@@ -594,6 +594,17 @@ def test_load_catalog_protects_the_hosts_production_server(tmp_path, monkeypatch
         ops.load_catalog(_catalog_file(tmp_path, content))
     monkeypatch.setattr(ops.naming, "load_host", lambda: {"prod_alias": "example-prod"})
     assert ops.load_catalog(_catalog_file(tmp_path, content)).apps["shop-test"].test
+    # a deployment without production (KD-9512): no server to keep the zone off, the catalog loads
+    monkeypatch.setattr(ops.naming, "load_host", lambda: {"stage_alias": "example-stage"})
+    assert ops.load_catalog(_catalog_file(tmp_path, content)).apps["shop-test"].test
+
+
+def test_the_one_server_catalog_loads(monkeypatch):
+    """overlay.py init's operations.json, on a host without production."""
+    monkeypatch.setattr(ops.naming, "load_host", lambda: {"stage_alias": "example-stage"})
+    root = __import__("pathlib").Path(__file__).resolve().parents[2]
+    catalog = ops.load_catalog(root / "agents" / "sysadmin" / "operations.single.example.json")
+    assert set(catalog.servers) == {"example-stage"} and catalog.apps == {}
 
 
 def test_load_catalog_with_a_test_entry_needs_to_know_production(tmp_path, monkeypatch):

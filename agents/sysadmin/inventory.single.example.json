@@ -1,0 +1,8 @@
+{
+  "home": "example-stage",
+  "servers": {
+    "example-stage": {
+      "host": "203.0.113.10"
+    }
+  }
+}

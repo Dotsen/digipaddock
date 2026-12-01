@@ -89,7 +89,7 @@ def test_install_takes_only_the_hash_lock():
 
 def test_check_proves_the_whole_path_without_network():
     body = TEXT.split("check() {", 1)[1].split("\n}", 1)[0]
-    for needle in ('.requirements.sha256', 'load_model "$transcribe"', 'kd_render "$REPO/common/systemd/$unit"',
+    for needle in ('.requirements.sha256', 'load_model "$transcribe"', 'kd_rendered_same "$REPO/common/systemd/$unit"',
                    "systemctl is-enabled --quiet digipaddock-transcribe.socket",
                    'runuser -u "$cabinet" -- python3 -I "$CLIENT" smoke'):
         assert needle in body, needle

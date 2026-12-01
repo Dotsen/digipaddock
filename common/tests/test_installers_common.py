@@ -35,6 +35,45 @@ def test_host_values_are_read_by_an_assignment_that_set_e_sees():
     assert lines == []
 
 
+def test_installers_compare_renders_through_the_shared_function():
+    """KD-9511: kd_render piped into cmp — cmp leaves early (no file yet, the first difference) and the render's python
+    dies on the closed pipe with a BrokenPipeError: eight of them on a first install of Hindsight alone."""
+    found = []
+    for path in [*INSTALL.glob("*.sh"), *COMMON.parent.glob("agents/*/install/*.sh")]:
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"kd_render\b[^|]*\|\s*cmp|cmp\b[^|]*<\(kd_render", line):
+                found.append(f"{path.name}:{number}")
+    assert found == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell")
+def test_kd_rendered_same_compares_without_a_pipe(tmp_path):
+    same, other = tmp_path / "same", tmp_path / "other"
+    big = "x" * 200000  # larger than a pipe's buffer: a pipe into cmp would break here
+    same.write_text(big, encoding="utf-8")
+    other.write_text("y" + big[1:], encoding="utf-8")
+    script = f"""
+. "{(INSTALL / "lib" / "naming.sh").as_posix()}"
+kd_render() {{ {sys.executable} -c 'import sys; sys.stdout.write("x" * 200000)'; }}
+for dst in "{same.as_posix()}" "{other.as_posix()}" "{(tmp_path / "missing").as_posix()}"; do
+  kd_rendered_same src "$dst"; echo "rc=$?"
+done
+"""
+    p = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert p.stdout.splitlines() == ["rc=0", "rc=1", "rc=1"]
+    assert p.stderr == ""
+
+
+def test_session_host_enable_without_a_token_is_the_owners_step():
+    """KD-9511: bootstrap.sh logins called a missing Claude token a failure (exit 1); putting it is the owner's step,
+    and an installer that stops on one exits 3 (common/kd/bootstrap.py)."""
+    enable = _mode(_read("install/session_host_setup.sh"), "enable")
+    token = enable[enable.index("token=$(token_state)"):enable.index('[ -f "$CONFIG" ] || {')]
+    code = "\n".join(line for line in token.splitlines() if not line.strip().startswith("#"))
+    assert code.count("exit 3") == 2 and "exit 1" not in code
+    assert code.count("session host: owner's step") == 2 and "put claude-token" in code
+
+
 def test_installers_name_the_cabinets_group_by_the_product():
     """the board's socket group is digipaddock-cabinet (agent-host.json); a check that looked for a group
     named like a command (kd-cabinet) stopped the stage window's install of sysadmin."""
@@ -186,7 +225,7 @@ def test_cabinet_setup_modes_user_group_and_units():
     for unit in units:
         assert (COMMON / "systemd" / unit).is_file(), unit
     assert 'kd_install_rendered "$REPO/common/systemd/$unit" "$UNITS/$unit" 0644' in text
-    assert 'kd_render "$REPO/common/systemd/$unit" | cmp -s - "$UNITS/$unit"' in text
+    assert 'kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit"' in text
     enabled = re.search(r'^ENABLED="(.*)"$', text, re.M).group(1).split()
     assert enabled == ["digipaddock-openai-bridge.service", "digipaddock-model-keys.socket", "digipaddock-cabinet.socket", "digipaddock-cabinet-http.socket", "digipaddock-cabinet-push.service", "digipaddock-cabinet-export.timer",
                        "digipaddock-board-sync.path", "digipaddock-board-grants.path", "digipaddock-board-deliver.timer", "digipaddock-alert-watch.timer",

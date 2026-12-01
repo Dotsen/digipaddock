@@ -72,7 +72,7 @@ check() {
   want /var/lib/digipaddock/release "$forge:root" 750
   local unit
   for unit in $DEPLOYS_UNITS; do
-    kd_render "$REPO/common/systemd/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
   done
   systemctl is-enabled --quiet digipaddock-deploys.timer || problems+=("digipaddock-deploys.timer is disabled")
   systemctl is-active --quiet digipaddock-deploys.timer || problems+=("digipaddock-deploys.timer is not running")

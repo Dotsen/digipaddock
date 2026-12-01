@@ -1295,9 +1295,9 @@ def main(argv, env=None, now=None, wake_fn=kd_wake.wake, ssh=None, clock=time.mo
             servers = sorted(set(inventory.load()) & inventory.enabled())
         if args.cmd == "expect":
             server = args.server or cfg["home_server"]
-            if server not in servers:
+            if server not in servers:  # 4: not connected yet (a fresh host before deploy_target.sh) — expect.sh says so
                 print(f"kd-monitor: нет такого сервера среди подключённых: {server}", file=sys.stderr)
-                return 1
+                return 4
             label = clean(args.label, 120) or "выкатка"
             return _expect(cfg, state_path, now, args.action, server, label, ssh or run_ssh_ro, servers)
         if args.cmd == "baseline":

@@ -1329,7 +1329,7 @@ def test_cli_expect_nested_windows_and_failures(cfg, sp, tmp_path, capsys):
     run = lambda *a, ssh, at=DAY: deliver.main(["expect", *a], env=env, now=at, ssh=ssh, servers=servers)  # noqa: E731
     assert run("end", "node-c", ssh=Snaps()) == 1  # there is no window
     assert run("begin", "node-c", "--label", "x", ssh=Snaps(None)) == 1  # the snapshot was not taken — no window
-    assert run("begin", "node-xx", "--label", "x", ssh=Snaps()) == 1  # a server that is not attached
+    assert run("begin", "node-xx", "--label", "x", ssh=Snaps()) == 4  # a server that is not attached
     assert not sp.exists()  # refusals write no state
     ssh = Snaps(one, two)
     assert run("begin", "node-c", "--label", "внешняя", ssh=ssh) == 0

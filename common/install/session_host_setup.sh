@@ -8,7 +8,8 @@
 #   enable <agent> [--slots N]
 #                    the agent runs on the host: generated runtime and a Claude login required — the host's token
 # (the catalog secret claude-token) or the user's own; it is listed with one slot (or N);
-# an agent already listed with --slots only gets its number of slots changed
+# an agent already listed with --slots only gets its number of slots changed; no login or a broken token — exit 3,
+# the owner's step
 #   release <agent>  off the session host: unlisted first (the cabinet cancels its queued commands), its hosted
 # sessions stop; the agent does not run until enable (the host is the only runtime)
 # A worker job's, a login's and a hosted session's claude run as the same user; the host's sessions are units of
@@ -137,12 +138,13 @@ case $mode in
     home=$(getent passwd "$user" | cut -d: -f6)
     [ -n "$home" ] || { echo "session host: $agent has no user $user" >&2; exit 1; }
     token=$(token_state)
+    # the token is the owner's to put: exit 3 — the owner's step (bootstrap.sh logins stops on it, not a failure)
     if [ "$token" = missing ]; then  # no host token: the user's own login
       [ -f "$home/.claude/.credentials.json" ] \
-        || { echo "session host: $agent has no Claude login — put the host's token: $(kd_cmd kd-secret) put claude-token" >&2; exit 1; }
+        || { echo "session host: owner's step — $agent has no Claude login; put the host's token: $(kd_cmd kd-secret) put claude-token" >&2; exit 3; }
     elif [ -n "$token" ]; then  # a broken one would override that login in every session
-      echo "session host: $TOKEN: $token — put it again: $(kd_cmd kd-secret) put claude-token" >&2
-      exit 1
+      echo "session host: owner's step — $TOKEN: $token; put it again: $(kd_cmd kd-secret) put claude-token" >&2
+      exit 3
     fi
     [ -f "$CONFIG" ] || { echo "session host: run session_host_setup.sh install first" >&2; exit 1; }
     config add "$agent" ${slots:+"$slots"}

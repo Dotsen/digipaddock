@@ -66,7 +66,7 @@ check() {
   done < <(names)
   [ "$(readlink "$REPO_SYNC_LINK" || true)" = "$REPO/common/bin/kd-repo-sync" ] || problems+=("$REPO_SYNC_LINK: not a link to the code")
   for unit in digipaddock-repo-sync.service digipaddock-repo-sync.timer; do
-    kd_render "$REPO/common/systemd/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
   done
   systemctl is-enabled --quiet digipaddock-repo-sync.timer || problems+=("digipaddock-repo-sync.timer is disabled")
   systemctl is-active --quiet digipaddock-repo-sync.timer || problems+=("digipaddock-repo-sync.timer is not running")

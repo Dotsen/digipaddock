@@ -218,6 +218,7 @@ fi
 # runs their steps without the owner's signature, so the list goes only from this machine, and never to production.
 # An overlay without a catalog has no test environments: the empty list takes an installed one away
 envs='{"schema_version": 1, "envs": {}}'
+# empty on a deployment without production: then no server is kept out of the test environments
 PROD=$(host_value prod_alias) || { echo "could not read prod_alias of the host values" >&2; exit 1; }
 if git -C "$DEPLOY_TREE" cat-file -e HEAD:agents/sysadmin/operations.json 2>/dev/null; then
   # the gate reads the catalog with its own, looser rules: first it must be a catalog the cabinet loads
@@ -226,7 +227,7 @@ import json, sys
 sys.path.insert(0, 'common')
 from kd import admin_operations as ops
 try:
-    ops.Catalog.from_dict(json.loads(sys.stdin.buffer.read().decode('utf-8')), protected=(sys.argv[1],))
+    ops.Catalog.from_dict(json.loads(sys.stdin.buffer.read().decode('utf-8')), protected=tuple(a for a in sys.argv[1:2] if a))
 except (ops.CatalogError, ValueError) as exc:
     sys.exit(str(exc))
 " "$PROD" || { echo "the overlay's operations.json is not a catalog the cabinet loads: nothing is installed" >&2; exit 1; }
@@ -234,7 +235,7 @@ except (ops.CatalogError, ValueError) as exc:
     || { echo "the overlay's operations.json: the test environments of $target are malformed" >&2; exit 1; }
 fi
 names=$(printf '%s\n' "$envs" | ${PYTHON:-python} -c "import json, sys; print(' '.join(sorted(json.loads(sys.stdin.buffer.read().decode('utf-8'))['envs'])))")
-if [ -n "$names" ] && [ "$target" = "$PROD" ]; then
+if [ -n "$names" ] && [ -n "$PROD" ] && [ "$target" = "$PROD" ]; then
   echo "the overlay's operations.json marks environments of the production server $target as test ($names): refused" >&2
   exit 1
 fi

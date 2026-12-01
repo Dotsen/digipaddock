@@ -77,7 +77,8 @@ These are yours to do once, in other systems:
 
 1. **The overlay.** Create a private repository for the deployment. `python3 -I common/kd/overlay.py init <dir>`
    writes a starting overlay from this repository's examples (the `host/` files, the sysadmin's files and the closed
-   scanner); fill in `host/host.json` (its `owner_language`, `en` or `ru`, is the language the owner reads), the sysadmin's inventory, `host/install.json` (which roles with how many
+   scanner) for the smallest deployment — this host alone, without a production server or an application with a
+   database ([deployment-overlay.md](deployment-overlay.md#a-deployment-of-one-server)); fill in `host/host.json` (its `owner_language`, `en` or `ru`, is the language the owner reads), the sysadmin's inventory, `host/install.json` (which roles with how many
    session slots, which components, the pipeline's mode, whether the host runs the memory service),
    `host/projects.json` (the board's projects and their repositories) and the closed scanner's list
    `host/private_scan.json` with the deployment's own names and addresses. A release also needs one file no example

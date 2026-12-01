@@ -14,6 +14,7 @@ on stdout). An overlay carries data only: no executable file, no script, nothing
 An overlay's own check and a new overlay, from a code tree:
     python3 -I common/kd/overlay.py check <overlay dir>   exit 0 "overlay: ok", 3 — one error per line
     python3 -I common/kd/overlay.py init <dir>            host/*.example.json -> <dir>/host/*.json, kept if present
+                                                          (a one-server deployment: *.single.example.* where present)
 host/install.json and host/projects.json (kd.install_spec), when the overlay has them, are checked against the
 roles of the code tree that runs the check; check also names the files a release needs that neither the overlay nor
 that code tree carries (release_needs: the forge's known hosts, the closed scanner's list, the sysadmin's).
@@ -335,20 +336,33 @@ def release(code_tar, overlay_tar, deploy_rev):
 EXAMPLES = Path(__file__).resolve().parents[2] / "host"
 
 
+SINGLE = ".single"  # <name>.single.example.<ext>: the file of a one-server deployment, init's choice over the example
+
+
+def _one_server(example):
+    """The one-server variant of an example (no production server, no application with a database), else the
+    example itself."""
+    single = example.with_name(example.name.replace(".example.", SINGLE + ".example.", 1))
+    return single if single.is_file() else example
+
+
 def _examples():
-    """(overlay path, its example in this code tree): host/*.example.json and every ALLOWED file with one."""
+    """(overlay path, its example in this code tree): host/*.example.json and every ALLOWED file with one —
+    the one-server variant where there is one."""
     for example in sorted(EXAMPLES.glob("*.example.json")):
-        yield "host/" + example.name.replace(".example.json", ".json"), example
+        if not example.name.endswith(SINGLE + ".example.json"):
+            yield "host/" + example.name.replace(".example.json", ".json"), _one_server(example)
     for rel in ALLOWED:
         suffix = PurePosixPath(rel).suffix
         example = CODE / (rel[:-len(suffix)] + ".example" + suffix) if suffix else None
         if example is not None and example.is_file():
-            yield rel, example
+            yield rel, _one_server(example)
 
 
 def init(dest):
     """Every example of this code tree -> <dest> under the overlay's own name (host/*.example.json -> host/*.json,
-    the sysadmin's files); an existing file is kept. (created, kept)."""
+    the sysadmin's files): a deployment of one server, the factory's own host; an existing file is kept.
+    (created, kept)."""
     made, kept = [], []
     for rel, example in _examples():
         target = Path(dest).joinpath(*PurePosixPath(rel).parts)

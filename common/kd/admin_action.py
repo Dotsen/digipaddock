@@ -36,10 +36,11 @@ ACTION_TTL = timedelta(minutes=15)
 MAX_COMMAND = 8 * 1024
 
 
-def production() -> str:
-    """The production server's alias (host/host.json of the release tree); fails closed."""
+def production() -> Optional[str]:
+    """The production server's alias (host/host.json of the release tree), None on a deployment without one;
+    an unreadable host.json fails closed."""
     try:
-        return naming.load_host()["prod_alias"]
+        return naming.load_host().get("prod_alias")
     except naming.NamingError as exc:
         raise ops.ProposalError(f"production alias unknown: {exc}") from None
 
@@ -137,7 +138,7 @@ def validate_action(data: object, inventory: Iterable[str], enabled: Iterable[st
     if len(set(servers)) != len(servers):
         raise ops.ProposalError("a server is listed twice")
     prod = production()
-    if prod in servers and servers[-1] != prod:
+    if prod is not None and prod in servers and servers[-1] != prod:
         raise ops.ProposalError(f"{prod} must be the last server")
     if REBOOT_WORDS in command:
         if command != reboot_command(task_id):

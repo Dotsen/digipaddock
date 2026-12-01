@@ -59,7 +59,7 @@ same_conf() {
 }
 
 put_rendered() {
-  kd_render "$1" | cmp -s - "$2" || kd_install_rendered "$1" "$2" 0644
+  kd_rendered_same "$1" "$2" || kd_install_rendered "$1" "$2" 0644
 }
 
 put_plain() {
@@ -117,10 +117,10 @@ check() {
   fi
   local unit
   for unit in hindsight-api.service hindsight-worker.service hindsight-backup.timer; do
-    kd_render "$HS/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    kd_rendered_same "$HS/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
     systemctl is-enabled --quiet "$unit" || problems+=("$unit is disabled")
   done
-  kd_render "$HS/hindsight-backup.service" | cmp -s - "$UNITS/hindsight-backup.service" \
+  kd_rendered_same "$HS/hindsight-backup.service" "$UNITS/hindsight-backup.service" \
     || problems+=("$UNITS/hindsight-backup.service: differs from the code")
   cmp -s "$HS/hindsight-backup.sh" "$BACKUP" || problems+=("$BACKUP: differs from the code")
   [ -d "$DUMPS" ] || problems+=("$DUMPS: no dump directory (backup_dir in host.json)")

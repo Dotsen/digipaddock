@@ -95,7 +95,7 @@ def test_install_restarts_nothing_on_an_installed_server():
     assert install.index("add_env_settings && env_added=1") < install.index("systemctl enable --now")
     assert install.index('[ -f "$ENV" ] || write_env') < install.index("add_env_settings")
     # units and the backup script are written only when they differ
-    assert 'kd_render "$1" | cmp -s - "$2" || kd_install_rendered "$1" "$2" 0644' in _function("put_rendered")
+    assert 'kd_rendered_same "$1" "$2" || kd_install_rendered "$1" "$2" 0644' in _function("put_rendered")
     assert 'cmp -s "$1" "$2" || install -o root -g root -m "$3" "$1" "$2"' in _function("put_plain")
 
 
@@ -206,7 +206,7 @@ def test_units_are_rendered_and_the_backup_installed():
     assert re.search(r"for unit in hindsight-api\.service hindsight-worker\.service hindsight-backup\.timer; do\n"
                      r'\s+put_rendered "\$HS/\$unit" "\$UNITS/\$unit"', text)
     assert 'put_rendered "$HS/hindsight-backup.service" "$UNITS/hindsight-backup.service"' in text
-    assert 'kd_render "$HS/hindsight-backup.service" | cmp -s - "$UNITS/hindsight-backup.service"' in text
+    assert 'kd_rendered_same "$HS/hindsight-backup.service" "$UNITS/hindsight-backup.service"' in text
     assert 'put_plain "$HS/hindsight-backup.sh" "$BACKUP" 0755' in text
     assert "@host:timezone@" in (HS / "hindsight-backup.timer").read_text(encoding="utf-8")
     render = (REPO / "common" / "install" / "render_host.sh").read_text(encoding="utf-8")

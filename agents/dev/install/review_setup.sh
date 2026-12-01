@@ -75,7 +75,7 @@ check() {  # check [full|installed]: installed leaves out the owner's steps (the
   [ "$(readlink "$REVIEW_LINK" || true)" = "$BIN" ] || problems+=("$REVIEW_LINK: not a link to the code")
   local unit
   for unit in digipaddock-review.socket digipaddock-review.service; do
-    kd_render "$REPO/common/systemd/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
   done
   systemctl is-enabled --quiet digipaddock-review.socket || problems+=("digipaddock-review.socket is disabled")
   systemctl is-active --quiet digipaddock-review.socket || problems+=("digipaddock-review.socket is not running")

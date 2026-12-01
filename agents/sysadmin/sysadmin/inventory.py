@@ -4,7 +4,7 @@ import os
 import re
 import shlex
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Set, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 INVENTORY = Path(__file__).resolve().parent.parent / "inventory.json"
 ENABLED = Path("/etc/digipaddock/servers.enabled")  # servers with the gateway installed (deploy_target.sh maintains it)
@@ -89,8 +89,11 @@ def home(path=None) -> Tuple[str, str]:
     return alias, load(path)[alias].host
 
 
-def prod(path=None) -> str:
-    """The production server's alias: last in a group ssh-exec."""
+def prod(path=None) -> Optional[str]:
+    """The production server's alias: last in a group ssh-exec. None — a deployment without production (no
+    "prod" key); a "prod" that names no server of the inventory is still an error."""
+    if "prod" not in _data(path):
+        return None
     return _role("prod", path)
 
 
@@ -132,7 +135,7 @@ def exec_aliases(spec: str) -> List[str]:
         if alias in aliases[:i]:
             raise InventoryError(f"сервер {alias!r} в списке дважды")
     production = prod()
-    if production in aliases[:-1]:
+    if production is not None and production in aliases[:-1]:
         raise InventoryError(f"{production} — только последним в списке")
     return aliases
 

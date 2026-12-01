@@ -412,10 +412,11 @@ def load_catalog(path: Optional[Path] = None) -> Catalog:
     catalog = Catalog.from_dict(data)
     if any(app.test for app in catalog.apps.values()):  # the zone needs to know where production is
         try:
-            production = naming.load_host()["prod_alias"]
+            production = naming.load_host().get("prod_alias")
         except naming.NamingError as exc:
             raise CatalogError(f"catalog {path}: a test environment needs the production alias: {exc}") from None
-        catalog = Catalog.from_dict(data, protected=(production,))
+        if production is not None:  # a deployment without production has no server to keep out of the zone
+            catalog = Catalog.from_dict(data, protected=(production,))
     return catalog
 
 

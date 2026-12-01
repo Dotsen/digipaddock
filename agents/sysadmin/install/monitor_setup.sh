@@ -53,7 +53,7 @@ check() {
   want_dropin "$DROPIN"
   want_dropin "$CHECK_DROPIN"
   for unit in $UNIT_FILES; do
-    kd_render "$SYS/systemd/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit differs from the repository")
+    kd_rendered_same "$SYS/systemd/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit differs from the repository")
   done
   for timer in digipaddock-monitor.timer digipaddock-monitor-check.timer; do
     systemctl is-enabled --quiet "$timer" || problems+=("$timer is not enabled")

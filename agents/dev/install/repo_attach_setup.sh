@@ -52,7 +52,7 @@ check() {
   [ "$(readlink "$REPO_ATTACH_LINK" || true)" = "$BIN" ] || problems+=("$REPO_ATTACH_LINK: not a link to the code")
   local unit
   for unit in digipaddock-repo-attach.path digipaddock-repo-attach.service; do
-    kd_render "$REPO/common/systemd/$unit" | cmp -s - "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
+    kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit" || problems+=("$UNITS/$unit: differs from the code")
   done
   systemctl is-enabled --quiet digipaddock-repo-attach.path || problems+=("digipaddock-repo-attach.path is disabled")
   systemctl is-active --quiet digipaddock-repo-attach.path || problems+=("digipaddock-repo-attach.path is not running")

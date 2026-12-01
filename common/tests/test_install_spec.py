@@ -159,15 +159,17 @@ def test_an_overlay_without_install_json_stays_valid(tmp_path):
 
 def test_overlay_init_starts_the_sysadmins_files_from_their_examples(tmp_path):
     """After init only what no example can be is missing: the forge's host key (the closed scanner and
-    its list start from their examples too)."""
+    its list start from their examples too). A file with a one-server variant starts from it."""
     target = tmp_path / "new"
     assert _cli("init", str(target)).returncode == 0
-    for rel, example in (("agents/sysadmin/inventory.json", "agents/sysadmin/inventory.example.json"),
-                         ("agents/sysadmin/monitor/config.json", "agents/sysadmin/monitor/config.example.json"),
-                         ("agents/sysadmin/operations.json", "agents/sysadmin/operations.example.json"),
+    for rel, example in (("host/host.json", "host/host.single.example.json"),
+                         ("agents/sysadmin/inventory.json", "agents/sysadmin/inventory.single.example.json"),
+                         ("agents/sysadmin/monitor/config.json", "agents/sysadmin/monitor/config.single.example.json"),
+                         ("agents/sysadmin/operations.json", "agents/sysadmin/operations.single.example.json"),
                          ("agents/sysadmin/playbooks/security.md", "agents/sysadmin/playbooks/security.example.md"),
-                         ("agents/sysadmin/servers.md", "agents/sysadmin/servers.example.md"),
-                         ("host/private_scan.json", "host/private_scan.example.json")):
+                         ("agents/sysadmin/servers.md", "agents/sysadmin/servers.single.example.md"),
+                         ("host/private_scan.json", "host/private_scan.example.json"),
+                         ("host/install.json", "host/install.example.json")):
         assert (target / rel).read_bytes() == (REPO / example).read_bytes(), rel
     check = _cli("check", str(target))
     missing = sorted(line.split()[1] for line in check.stdout.splitlines() if line.startswith("missing:"))
@@ -175,6 +177,20 @@ def test_overlay_init_starts_the_sysadmins_files_from_their_examples(tmp_path):
     unfilled = [line for line in check.stdout.splitlines() if line.startswith("host/private_scan.json:")]
     assert len(unfilled) == 1  # the example's list is no deployment's: see the next test
     assert check.stdout.count("\n") == len(missing) + 1  # nothing else is wrong with the examples
+    assert not list(target.rglob("*.single.*"))  # a variant is the example's content, never a file of its own
+
+
+def test_the_one_server_variants_are_their_examples_without_production_and_the_application():
+    """host.json: the example without prod_alias; the monitor's config: the example's keys without the product's
+    sections — the variants cannot drift from the examples they stand for."""
+    host = json.loads((HOST / "host.example.json").read_text(encoding="utf-8"))
+    del host["prod_alias"]
+    assert json.loads((HOST / "host.single.example.json").read_text(encoding="utf-8")) == host
+    monitor = REPO / "agents" / "sysadmin" / "monitor"
+    full = json.loads((monitor / "config.example.json").read_text(encoding="utf-8"))
+    single = json.loads((monitor / "config.single.example.json").read_text(encoding="utf-8"))
+    assert set(full) - set(single) == {"heartbeat", "mysql", "backup", "monitoring"} and set(single) <= set(full)
+    assert set(single["security"]) == set(full["security"])
 
 
 def test_overlay_check_refuses_the_example_scanners_list(tmp_path):

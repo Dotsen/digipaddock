@@ -529,6 +529,32 @@ def test_collect_uses_specific_commands():
     assert not any(a == "example-prod" and c == "wg show all latest-handshakes" for a, c, _ in ssh.calls)
 
 
+SINGLE = Path(__file__).resolve().parent.parent / "monitor" / "config.single.example.json"
+
+
+@pytest.mark.parametrize("up", [True, False])
+def test_a_config_without_the_products_sections_runs_none_of_their_checks(up):
+    """A deployment without production and the application (overlay.py init) leaves heartbeat, mysql, backup and
+    monitoring out: the poll runs, answered or not, and none of their checks is planned anywhere (KD-9512)."""
+    cfg = load_config(SINGLE)
+    ssh = FakeSsh({"uptime": UPTIME} if up else {}, default=(0, "", "") if up else (255, "", "timeout"))
+    res = runner.collect(cfg, NOW, fresh_state(), far(), ssh=ssh, servers=["example-stage"])
+    assert find(res, "example-stage", "reach")
+    checks_run = {r.check for r in res}
+    assert not checks_run & {"heartbeat", "mysql", "backup", "monitoring_alive", "monitoring_file", "consumers"}
+    assert not any("mysql" in c or "/backups" in c for _, c, _ in ssh.calls)
+    if up:
+        assert find(res, "example-stage", "certs")
+
+
+def test_a_product_section_present_still_needs_its_table_name(tmp_path):
+    cfg = json.loads(SINGLE.read_text(encoding="utf-8"))
+    cfg["heartbeat"] = {"server": "example-stage", "table": "x; DROP"}
+    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match="heartbeat.table"):
+        load_config(tmp_path / "config.json")
+
+
 def test_collect_cron_unit_needs_two_ticks_in_a_row():
     """A cron unit that failed on one run and came up on the next opens no problem (node-j)."""
     units = "systemctl list-units --failed --no-legend --plain"

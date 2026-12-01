@@ -161,7 +161,7 @@ def test_forge_installs_and_checks_the_deploys_reader_units() -> None:
     assert 'kd_install_rendered "$REPO/common/systemd/$unit" "$UNITS/$unit" 0644' in install
     assert "systemctl enable --now digipaddock-deploys.timer" in install
     assert "install_deploys\n" in _function(FORGE, "install_all")
-    assert 'cmp -s - "$UNITS/$unit"' in check and "digipaddock-deploys.timer is not running" in check
+    assert 'kd_rendered_same "$REPO/common/systemd/$unit" "$UNITS/$unit"' in check and "digipaddock-deploys.timer is not running" in check
     service = (COMMON / "systemd/digipaddock-deploys.service").read_text(encoding="utf-8")
     assert "User=@forge@" in service and "agents/dev/bin/kd-deploys" in service
     render = (COMMON / "install/render_host.sh").read_text(encoding="utf-8")

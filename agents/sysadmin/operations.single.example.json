@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "verbs": [
+    "package.refresh",
+    "service.restart",
+    "service.start",
+    "service.reload",
+    "package.install",
+    "package.upgrade",
+    "gate.script"
+  ],
+  "servers": {
+    "example-stage": {
+      "packages": "apt",
+      "install": true,
+      "units": [
+        "nginx.service"
+      ]
+    }
+  }
+}

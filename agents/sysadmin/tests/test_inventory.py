@@ -230,6 +230,21 @@ def test_home_and_prod_come_from_the_inventory():
     assert inventory.prod(FIXTURE) == "example-prod"
 
 
+def test_an_inventory_without_production_has_no_prod_and_no_last_place(tmp_path, monkeypatch):
+    """One server, the factory's own host (overlay.py init): no "prod" — no production, and a group ssh-exec
+    keeps no server for last (KD-9512); a "prod" naming no server stays an error."""
+    single = Path(__file__).resolve().parent.parent / "inventory.single.example.json"
+    assert inventory.prod(single) is None and inventory.home(single)[0] == "example-stage"
+    bad = tmp_path / "inventory.json"
+    bad.write_text('{"home": "a", "prod": "nope", "servers": {"a": {"host": "203.0.113.1"}}}')
+    with pytest.raises(inventory.InventoryError):
+        inventory.prod(bad)
+    two = tmp_path / "two.json"
+    two.write_text('{"home": "a", "servers": {"a": {"host": "203.0.113.1"}, "b": {"host": "203.0.113.2"}}}')
+    monkeypatch.setattr(inventory, "INVENTORY", two)
+    assert inventory.exec_aliases("b,a") == ["b", "a"]
+
+
 def test_home_missing_or_unknown_is_inventory_error(tmp_path):
     bad = tmp_path / "inventory.json"
     bad.write_text('{"home": "nope", "servers": {"a": {"host": "203.0.113.1"}}}')
