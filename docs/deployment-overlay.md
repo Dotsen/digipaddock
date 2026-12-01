@@ -133,7 +133,7 @@ reads as empty in the shell, and no repository file refers to it as a token.
 | `cabinet_host` | host name of the cabinet (web board) | `cabinet.example.test` |
 | `cabinet_origin` | its origin | `https://cabinet.example.test` |
 | `docs_dir` | directory of the product documentation agents read | `/srv/example-docs` |
-| `mirror_remote` | push URL of the public mirror; optional — required only with the component `mirror` of `install.json` (`overlay.py check` says so), and `kd-mirror-fetch` without it fetches nothing | `git@github.example.test:example/digipaddock.git` |
+| `mirror_remote` | push URL of the public mirror; optional — required only with the component `mirror` of `install.json` (`overlay.py check` says so); without it the developer gets no `git.mirror` (no key, bare copy, remote `github` or `kd-mirror-fetch`) | `git@github.example.test:example/digipaddock.git` |
 | `dev_email` | commit e-mail of the developer agent's forge account | `dev@example.test` |
 | `forge_owner` | the owner's forge account: the only approver and pusher of protected `main` | `example-owner` |
 | `forge_dev_user`, `forge_merge_user`, `forge_review_user`, `forge_import_user` | forge accounts of the developer agent, of merges, of approvals from the cabinet, of pull requests imported from GitHub; their token files are named after them | `example-dev` |

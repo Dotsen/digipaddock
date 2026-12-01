@@ -33,6 +33,9 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 THREAD_SPACES = ("monitor",)
 # What the coordinator may hold of the monitor and of the servers: reads only, through another user's key.
 COORDINATOR_READS = frozenset({"monitor.read", "servers.view"})
+# A capability a deployment has only with its host value (host/host.json): without the value the agent does not
+# get it — no setup, wrapper, read grant or channel. git.mirror — the code mirror, optional since KD-9520 (KD-9527).
+HOST_CAPABILITIES = {"git.mirror": "mirror_remote"}
 _TOP_FIELDS = frozenset(
     {
         "schema_version",
@@ -172,6 +175,12 @@ def load_manifest(path: str | Path) -> AgentManifest:
         raise ManifestError("invalid capabilities")
     if len(capabilities) != len(set(capabilities)):
         raise ManifestError("duplicate capability")
+    if any(c in HOST_CAPABILITIES for c in capabilities):
+        try:
+            host = naming.load_host()
+        except naming.NamingError as exc:
+            raise ManifestError(f"host values: {exc}") from exc
+        capabilities = [c for c in capabilities if c not in HOST_CAPABILITIES or host.get(HOST_CAPABILITIES[c])]
     runtime = _object(
         data["runtime"],
         frozenset({"sandbox_profile", "working_directory"}),

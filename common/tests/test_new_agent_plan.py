@@ -653,6 +653,26 @@ def test_module_setup_runs_after_user_data_and_before_any_grant(host: Host) -> N
         "/opt/digipaddock/common/install/server_read_setup.sh"]
 
 
+def test_a_host_without_a_code_mirror_gives_dev_no_git_mirror(host: Host, tmp_path, monkeypatch) -> None:
+    """KD-9527: mirror_remote is optional (KD-9520); without it dev gets no git.mirror — no setup (key, bare
+    copy, remote github, deploy key line), no kd-mirror-fetch, no read grant on the copy, no sandbox path."""
+    values = json.loads(Path(os.environ["KD_HOST_JSON"]).read_text(encoding="utf-8"))
+    values.pop("mirror_remote")
+    values.pop("mirror_author", None)
+    (tmp_path / "host.json").write_text(json.dumps(values), encoding="utf-8")
+    monkeypatch.setenv("KD_HOST_JSON", str(tmp_path / "host.json"))
+    plan = host.plan("dev")
+    assert "git.mirror" not in plan.manifest.capabilities and "git.mirror" not in plan.policy["capabilities"]
+    assert "git.develop" in plan.policy["capabilities"]
+    assert not any("kd-mirror-fetch" in c["commands"] for c in plan.policy["channels"])
+    denied = '"Bash(kd-mirror-fetch *)"'  # the deny list names every command not granted
+    text = json.dumps(plan.policy) + "".join(f"{a.target} {a.detail}" for a in plan.actions)
+    assert denied in text
+    text = text.replace(denied, "")
+    for gone in ("mirror_read_setup.sh", "kd-mirror-fetch", "code-mirror", "/srv/digipaddock-mirror"):
+        assert gone not in text, (gone, text[max(0, text.index(gone) - 300) : text.index(gone) + 100])
+
+
 def test_dev_agent_gets_read_only_board_access(host: Host) -> None:
     # board.write adds no file write.
     actions = _actions(host.plan("dev"))
