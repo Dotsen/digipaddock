@@ -18,6 +18,15 @@ id = "GHSA-g3hv-75wg-m249"
 ignoreUntil = 2027-02-22
 reason = "minimatch 10.2.6 only via glob 11.1.0 of workbox-build at build time: patterns are the static ones of vite.config.ts, no **/../"
 
+# CVE-2026-140006: minimatch.escape() output can match more or less than the literal input (leading "!" or "#",
+# an escaped backslash next to a brace group; fixed only in minimatch 11.0.8, no 10.x backport). The same nested
+# minimatch 10.2.6 of glob 11.1.0 (workbox-build): glob only re-exports escape, workbox-build never calls it, and
+# the cabinet does not import minimatch or glob itself, so no escaped pattern is ever built.
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-03-02
+reason = "minimatch 10.2.6 only via glob 11.1.0 of workbox-build at build time: escape() is never called, patterns are the static ones of vite.config.ts"
+
 # CVE-2026-140012: terser copies an input source map's sourcesContent into its output map (fixed in 5.51.3). The
 # cabinet's terser 5.51.2 is only the minifier of @rollup/plugin-terser under workbox-build's generateSW and an
 # optional peer of vite; the cabinet builds its worker with injectManifest (vite's own minifier, no terser) and

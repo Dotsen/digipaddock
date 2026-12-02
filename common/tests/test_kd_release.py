@@ -1232,10 +1232,12 @@ def test_rollback_after_the_switch_fails_loudly(tmp_path, kd_release, capsys):
 def test_main_takes_rollback(tmp_path, kd_release, monkeypatch):
     seen = []
     monkeypatch.setattr(kd_release, "rollback", lambda target, **kw: seen.append(target) or 0)
-    assert kd_release.main(["--rollback"], lock_path=None) == 0
-    assert kd_release.main(["--rollback", "/opt/digipaddock-releases/x"], lock_path=None) == 0
+    # a result directory of its own: the host's holds a live release's progress while one runs
+    res = str(tmp_path)
+    assert kd_release.main(["--rollback"], result_dir=res, lock_path=None) == 0
+    assert kd_release.main(["--rollback", "/opt/digipaddock-releases/x"], result_dir=res, lock_path=None) == 0
     assert seen == [None, "/opt/digipaddock-releases/x"]
-    assert kd_release.main(["--rollback", "a", "b"], lock_path=None) == 2
+    assert kd_release.main(["--rollback", "a", "b"], result_dir=res, lock_path=None) == 2
 
 
 PASSPORT = {"base": "main", "targets": ["main"], "checks": {"profiles": {"unit": {"required": False}}},
