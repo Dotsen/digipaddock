@@ -591,6 +591,44 @@ def test_the_session_hosts_claude_folder_is_not_an_other_folder(host):
     assert "accumulated: dev folders in work/ that are neither a clone nor a card's worktree: 1," in out
 
 
+def remove_other(host, user_of=lambda name: f"u-{name}"):
+    calls, out = [], io.StringIO()
+    rc = cc.main(
+        ["remove-other"],
+        repos_path=str(host["repos"]),
+        agents_root=str(host["root"]),
+        as_user=as_user(host, calls),
+        user_of=user_of,
+        out=out,
+    )
+    return rc, out.getvalue(), calls
+
+
+def test_remove_other_deletes_the_folders_that_are_neither_a_clone_nor_a_cards_worktree(host, tmp_path):
+    old = host["work"] / "OldClone.scratch-1"
+    (old / "src").mkdir(parents=True)
+    (old / "src" / "f").write_text("x", encoding="utf-8")
+    cache = host["work"] / ".cache"
+    cache.mkdir()
+    claude = host["work"] / ".claude"
+    claude.mkdir()
+    tree, _ = card_tree(host, "KD-4")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "precious.txt").write_text("keep", encoding="utf-8")
+    (host["work"] / "Linked").symlink_to(outside)
+    tmp = host["work"] / "tmp" / "cards" / "KD-4"
+    tmp.mkdir(parents=True)
+    rc, out, calls = remove_other(host)
+    assert rc == 0, out
+    assert not old.exists() and not cache.exists()
+    assert claude.exists() and tree.exists() and tmp.exists() and host["clone"].exists()
+    assert (host["work"] / "Linked").is_symlink() and (outside / "precious.txt").exists()
+    assert f"removed: {old}" in out and f"removed: {cache}" in out
+    assert ("u-dev", ["rm", "-rf", "--one-file-system", "--", str(old)]) in calls
+    assert all(user == "u-dev" for user, _ in calls)
+
+
 def test_the_catalog_runs_the_one_time_cleanup_through_its_setup_script():
     from pathlib import Path
 
@@ -601,9 +639,11 @@ def test_the_catalog_runs_the_one_time_cleanup_through_its_setup_script():
     script = "common/install/card_cleanup_setup.sh"
     assert catalog.mode("card-cleanup", "accumulated").run == (script, "accumulated")
     assert catalog.mode("card-cleanup", "report").run == (script, "report")
+    assert catalog.mode("card-cleanup", "other").run == (script, "other")
     assert os.access(repo / script, os.X_OK)
     text = (repo / script).read_text(encoding="utf-8")
     assert "run --include-accumulated" in text and "run --report --include-accumulated" in text
+    assert "kd-card-cleanup\" remove-other" in text
 
 
 def test_closed_at_reads_older_pages():

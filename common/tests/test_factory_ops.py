@@ -94,7 +94,7 @@ def test_repo_catalog_loads():
     assert {(c, m) for c, modes in cat.components.items() for m in modes} == {
         ("repo-attach", "install"), ("repo-attach", "check"), ("transcribe", "install"), ("transcribe", "check"),
         ("e2e-runtime", "install"), ("e2e-runtime", "check"), ("devcheck", "install"), ("devcheck", "check"),
-        ("agy", "install"), ("agy", "check"), ("card-cleanup", "accumulated"), ("card-cleanup", "report"),
+        ("agy", "install"), ("agy", "check"), ("card-cleanup", "accumulated"), ("card-cleanup", "report"), ("card-cleanup", "other"),
         ("session-host", "check"), ("session-host", "restart")}
     restart = cat.mode("session-host", "restart")
     assert restart.run == ("systemctl", "restart", "digipaddock-session-host.service") and restart.drain == "all"

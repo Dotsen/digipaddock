@@ -15,6 +15,8 @@ Two entry points:
   ``card-cleanup accumulated`` with the owner's signature: the same rules without the boundary, which then goes
   back to ``now - N`` days (what closed before it went through this run); the folders of dev's ``work/`` that are
   neither a clone nor a card's worktree are listed one by one for the owner's decision, never deleted.
+- ``remove-other`` — those listed folders go, as dev, once the owner decided so (the factory's
+  ``card-cleanup other``, signed on its own).
 
 What is never deleted: a worktree with changes or untracked files (the session host's own ``.claude/`` and
 ``.mcp.json`` excepted), a locked one, or one whose HEAD is not in ``origin/<target>``; a branch with commits outside
@@ -717,6 +719,29 @@ def run_job(
     return 0
 
 
+def remove_other(
+    clones: Sequence[Clone], agents_root: str, as_user: AsUser, user_of, out
+) -> int:
+    """The folders of dev's ``work/`` that are neither a clone, ``tmp``, ``.claude`` nor a card's worktree — the
+    ``other:`` lines of ``run --include-accumulated`` the owner decided to delete (KD-9546): as dev, never through a
+    link, one file system."""
+    removed = kept = 0
+    for path in work_entries(clones, agents_root)[1]:
+        if not _plain_dir(path):
+            print(f"kept: {path} — not a plain folder", file=out)
+            kept += 1
+            continue
+        proc = as_user(user_of(DEV), ["rm", "-rf", "--one-file-system", "--", path])
+        if proc.returncode == 0 and not os.path.lexists(path):
+            print(f"removed: {path}", file=out)
+            removed += 1
+        else:
+            print(f"kept: {path} — rm: {_last(proc)}", file=out)
+            kept += 1
+    print(f"summary: removed {removed}, kept {kept}", file=out)
+    return 0 if kept == 0 else 1
+
+
 # --- the command line ----------------------------------------------------------------------------------------------
 
 
@@ -812,6 +837,14 @@ def main(
                 return 2
             _print(clean_git(clone, cards, targets, run=run), out)
             return 0
+        if argv == ["remove-other"]:
+            if user_of is None:
+                from kd import agents as registry
+
+                user_of = registry.user_of
+            return remove_other(
+                load_clones(repos_path, agents_root), agents_root, as_user, user_of, out
+            )
         if argv[:1] == ["run"]:
             from kd.cabinet.client import CabinetError
 
@@ -874,7 +907,7 @@ def main(
         return 1
     print(
         "usage: card_cleanup.py merged <project> <N> <sha> [--release] | run [--report] [--days N] "
-        "[--include-accumulated]",
+        "[--include-accumulated] | remove-other",
         file=sys.stderr,
     )
     return 2

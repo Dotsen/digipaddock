@@ -34,7 +34,8 @@
         },
         "card-cleanup": {
           "accumulated": {"run": ["common/install/card_cleanup_setup.sh", "accumulated"]},
-          "report": {"run": ["common/install/card_cleanup_setup.sh", "report"]}
+          "report": {"run": ["common/install/card_cleanup_setup.sh", "report"]},
+          "other": {"run": ["common/install/card_cleanup_setup.sh", "other"]}
         },
         "session-host": {
           "check": {"run": ["common/install/session_host_setup.sh", "check"]},
