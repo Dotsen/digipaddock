@@ -126,12 +126,13 @@ def _apply(reg, baseline, w, cfg, now) -> dict:
             "dangerous": [],
             "detail": "эталон повреждён (baseline.json не читается)",
         }
-    if not baseline.has(server):
+    if not baseline.has(server):  # the cabinet tells the card once per server (KD-9538)
         return {
             "ok": True,
             "accepted": [],
             "dangerous": [],
-            "detail": "у сервера нет эталона",
+            "detail": "",
+            "no_baseline": True,
         }
     srv, at = baseline.server(server), now.isoformat()
     accepted, dangerous, drifted = [], [], 0
@@ -237,6 +238,7 @@ def apply_closed(cab, state_dir, now, cfg, reg_load, state_lock, save_reg) -> li
                     "accepted": r["accepted"],
                     "dangerous": r["dangerous"],
                     "detail": r["detail"],
+                    "no_baseline": bool(r.get("no_baseline")),
                 }
             )
         except ERRORS as exc:

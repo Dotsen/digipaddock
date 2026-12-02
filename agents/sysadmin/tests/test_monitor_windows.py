@@ -230,8 +230,16 @@ def test_a_server_without_a_baseline_takes_nothing_and_says_so(
     apply(cab, tmp_path, sp, cfg)
     assert row(cab, wid) == (
         "applied",
-        {"accepted": [], "dangerous": [], "detail": "у сервера нет эталона"},
+        {
+            "accepted": [],
+            "dangerous": [],
+            "detail": "",
+            "no_baseline": True,
+            "told": True,  # the cabinet's mark: the card heard it
+        },
     )
+    after = Baseline.load(tmp_path / "baseline.json")
+    assert not after.has("node-a") and after.has("node-b")
 
 
 def test_a_lost_report_is_repeated_with_the_same_result(

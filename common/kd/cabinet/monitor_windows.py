@@ -8,11 +8,13 @@ into the monitor's baseline instead of opening incidents.
 - ``monitor.window.active`` — the monitor, before its security checks: the servers with an open window, which it
   skips this tick. A window open longer than 30 minutes expires here (the executor died mid-step): the changes are
   checked as usual.
-- ``monitor.window.take`` / ``monitor.window.report {id, ok, accepted, dangerous, detail}`` — the monitor applies a
-  closed window into its baseline and reports what it took and what it left: a dangerous object (keys, sudoers, a
-  uid 0 user, a weaker sshd, …) still opens its incident, which the cabinet links to the window's card for 24 hours.
+- ``monitor.window.take`` / ``monitor.window.report {id, ok, accepted, dangerous, detail, no_baseline?}`` — the
+  monitor applies a closed window into its baseline and reports what it took and what it left: a dangerous object
+  (keys, sudoers, a uid 0 user, a weaker sshd, …) still opens its incident, which the cabinet links to the window's
+  card for 24 hours; ``no_baseline`` — the server has no baseline, nothing was taken.
 
-A run (one call of the executor, one or many servers) tells the card's thread once, after its last window settles.
+A run (one call of the executor, one or many servers) tells the card's thread once, after its last window settles;
+a run whose steps changed nothing checked tells nothing, and a server without a baseline is told once per card.
 A repeated close or report changes nothing, so the callers may repeat them after a lost answer.
 """
 
@@ -127,6 +129,19 @@ def _servers(rows) -> str:
     return _listed(r["server"] for r in rows).replace("; ", ", ")
 
 
+def _untold(s, card, row) -> bool:
+    """No window of the card on that server has told its missing baseline yet (one line per card and server, for
+    as long as the windows are kept — purge)."""
+    return (
+        s._conn.execute(
+            "SELECT 1 FROM monitor_windows WHERE card=? AND server=? AND state='applied'"
+            " AND json_extract(result, '$.told') LIMIT 1",
+            (card, row["server"]),
+        ).fetchone()
+        is None
+    )
+
+
 def _settle(s, card, run) -> None:
     """The run's one notice, once none of its windows is open or closed; the failed and expired ones told their own."""
     left = s._conn.execute(
@@ -145,16 +160,15 @@ def _settle(s, card, run) -> None:
     ]
     applied = [r for r in rows if r["state"] == "applied"]
     took = [r for r in applied if r["result"].get("accepted")]
-    still = [
+    # a step that changed nothing checked says nothing (KD-9538)
+    kept = [
         r
         for r in applied
-        if not r["result"].get("accepted")
-        and not r["result"].get("dangerous")
-        and not r["result"].get("detail")
-    ]
-    kept = [
-        r for r in applied if r["result"].get("detail")
+        if r["result"].get("detail") and not r["result"].get("no_baseline")
     ]  # left to their incidents, with the reason
+    bare = [
+        r for r in applied if r["result"].get("no_baseline") and _untold(s, card, r)
+    ]
     rejected = [r for r in rows if r["state"] == "rejected"]
     posts = []
     if took:
@@ -168,8 +182,6 @@ def _settle(s, card, run) -> None:
                 {"servers": _servers(took), "accepted": accepted},
             )
         )
-    if still:
-        posts.append(("info", "window_unchanged", {"servers": _servers(still)}))
     dangerous = [
         f"{_object(c, x).replace(': ', ' ', 1)} ({r['server']})"
         for r in rows
@@ -180,6 +192,15 @@ def _settle(s, card, run) -> None:
         posts.append(
             ("info", "window_partial", {"servers": _servers(kept), "detail": detail})
         )
+    if bare:
+        posts.append(("info", "window_no_baseline", {"servers": _servers(bare)}))
+        for server in dict.fromkeys(r["server"] for r in bare):
+            s._conn.execute(
+                "UPDATE monitor_windows SET result=json_set(result, '$.told', json('true'))"
+                " WHERE card=? AND run=? AND server=? AND state='applied'"
+                " AND json_extract(result, '$.no_baseline')",
+                (card, run, server),
+            )
     if dangerous:
         posts.append(("warn", "window_dangerous", {"objects": _listed(dangerous)}))
     if rejected:
@@ -338,6 +359,9 @@ def _report(ctx, principal, request):
         _pairs(request.get("dangerous", []), "dangerous"),
     )
     detail = _text(request.get("detail", ""), "detail", DETAIL_MAX, empty=True)
+    bare = request.get("no_baseline", False)  # absent from a monitor of before KD-9538
+    if not isinstance(bare, bool):
+        raise _invalid("no_baseline is true or false")
     s, now = ctx.store, ctx.now()
     with s.transaction():
         row = s._conn.execute(
@@ -349,6 +373,8 @@ def _report(ctx, principal, request):
             return {"state": row["state"]}
         state = "applied" if ok else "rejected"
         result = {"accepted": accepted, "dangerous": dangerous, "detail": detail}
+        if bare:
+            result["no_baseline"] = True
         s._conn.execute(
             "UPDATE monitor_windows SET state=?, result=?, applied=? WHERE id=?",
             (state, json.dumps(result, ensure_ascii=False), now, wid),

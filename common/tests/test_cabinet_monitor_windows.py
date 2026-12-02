@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kd.cabinet import api, schema, store
+from kd.cabinet import api, i18n, schema, store
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cabinet_env import CabinetEnv  # noqa: E402
@@ -50,7 +50,7 @@ def close(env, wid, changes=None, errors=(), failed=""):
     return env.call(EXEC, request)
 
 
-def report(env, wid, accepted=(), dangerous=(), ok=True, detail=""):
+def report(env, wid, accepted=(), dangerous=(), ok=True, detail="", **more):
     return env.call(
         MONITOR,
         {
@@ -60,6 +60,7 @@ def report(env, wid, accepted=(), dangerous=(), ok=True, detail=""):
             "accepted": [list(a) for a in accepted],
             "dangerous": [list(d) for d in dangerous],
             "detail": detail,
+            **more,
         },
     )
 
@@ -223,7 +224,7 @@ def test_a_notice_names_five_objects_and_counts_the_rest(env):
     )
 
 
-def test_nothing_changed_and_a_rejected_window_say_so(env):
+def test_a_step_that_changed_nothing_is_silent_and_a_rejected_window_says_so(env):
     c = card(env)
     a, b = opened(env, c, "node-a"), opened(env, c, "node-b")
     close(env, a, {})
@@ -231,12 +232,98 @@ def test_nothing_changed_and_a_rejected_window_say_so(env):
     report(env, a)
     report(env, b, ok=False, detail="выключено")
     assert [(n["key"], n["params"]) for n in notices(env, c)] == [
-        ("notice.monitor.window_unchanged", {"servers": "node-a"}),
         (
             "notice.monitor.window_rejected",
             {"servers": "node-b", "detail": "выключено"},
         ),
     ]
+
+
+def test_a_run_whose_steps_changed_nothing_writes_nothing(env):
+    c = card(env)
+    for run in ("r1", "r2"):
+        wid = opened(env, c, run=run)
+        close(env, wid, {})
+        report(env, wid)
+    assert notices(env, c) == []
+
+
+def test_no_baseline_is_said_once_per_card_and_server(env):
+    """KD-9538: a server without a baseline is one line on the card, not one per step — also when two windows of
+    the card settle in one tick, and whatever order their runs end in."""
+    c, other = card(env), card(env)
+    a = opened(env, c, run="r1")
+    a2 = opened(env, c, run="r1", step="second")
+    b = opened(env, c, run="r2")
+    for wid in (a, a2, b):
+        close(env, wid, {"units:x.service": [None, "1"]})
+    report(env, a, no_baseline=True)  # r1 still has a2 to settle
+    report(env, b, no_baseline=True)
+    report(env, a2, no_baseline=True)
+    later = opened(env, c, run="r3")
+    close(env, later, {})
+    report(env, later, no_baseline=True)
+    got = [(n["key"], n["params"], n["level"]) for n in notices(env, c)]
+    assert got == [
+        ("notice.monitor.window_no_baseline", {"servers": "node-a"}, "info")
+    ]
+    elsewhere = opened(env, c, server="node-b", run="r4")
+    close(env, elsewhere, {})
+    report(env, elsewhere, no_baseline=True)
+    assert [n["params"] for n in notices(env, c)][1:] == [{"servers": "node-b"}]
+    d = opened(env, other, run="r5")
+    close(env, d, {})
+    report(env, d, no_baseline=True)
+    assert [(n["key"], n["params"]) for n in notices(env, other)] == [
+        ("notice.monitor.window_no_baseline", {"servers": "node-a"})
+    ]
+
+
+def test_no_baseline_is_no_partial_and_a_drift_still_is(env):
+    c = card(env)
+    a, b = opened(env, c, "node-a"), opened(env, c, "node-b")
+    close(env, a, {"units:x.service": [None, "1"]})
+    close(env, b, {"units:x.service": ["f1", "f2"]})
+    report(env, a, no_baseline=True)
+    report(env, b, detail="1 отличались от эталона ещё до шага — проверятся как обычно")
+    assert [(n["key"], n["params"]) for n in notices(env, c)] == [
+        ("notice.monitor.window_partial", {
+            "servers": "node-b",
+            "detail": "1 отличались от эталона ещё до шага — проверятся как обычно",
+        }),
+        ("notice.monitor.window_no_baseline", {"servers": "node-a"}),
+    ]
+
+
+def test_a_report_of_the_monitor_of_before_keeps_its_line(env):
+    """A report without no_baseline (the monitor of before KD-9538) is taken as before: its detail is a partial."""
+    c = card(env)
+    wid = opened(env, c)
+    close(env, wid, {"units:x.service": [None, "1"]})
+    report(env, wid, detail="у сервера нет эталона")
+    assert [(n["key"], n["params"]) for n in notices(env, c)] == [
+        ("notice.monitor.window_partial", {
+            "servers": "node-a",
+            "detail": "у сервера нет эталона",
+        }),
+    ]
+
+
+def test_the_catalogs_say_no_baseline_and_no_longer_say_unchanged():
+    for catalog in i18n.load().values():
+        assert "notice.monitor.window_no_baseline" in catalog
+        assert "notice.monitor.window_unchanged" not in catalog
+
+
+def test_no_baseline_is_true_or_false(env):
+    c = card(env)
+    wid = opened(env, c)
+    close(env, wid, {})
+    with pytest.raises(api.ApiError) as exc:
+        report(env, wid, no_baseline="yes")
+    assert exc.value.kind == "invalid"
+    report(env, wid, no_baseline=False)
+    assert notices(env, c) == []
 
 
 def test_a_failed_window_is_never_taken(env):

@@ -1548,7 +1548,7 @@
   "notice.exec.window_failed": "The plan step's window on {server} did not open ({reason}) — its changes are checked as usual.",
   "notice.exec.window_unclosed": "The plan step's window on {server} did not close ({reason}) — its changes are checked as usual.",
   "notice.monitor.window_applied": "Plan step: into the baseline on {servers} — {accepted}.",
-  "notice.monitor.window_unchanged": "The plan step changed nothing the monitor checks on {servers}.",
+  "notice.monitor.window_no_baseline": "{servers} has no security baseline: this card's plan steps are not taken into it. A baseline is taken on the owner's decision.",
   "notice.monitor.window_partial": "Plan step: not everything on {servers} went into the baseline ({detail}).",
   "notice.monitor.window_dangerous": "Plan step: dangerous changes are not taken into the baseline — {objects}; they open incidents.",
   "notice.monitor.window_rejected": "Plan step: the changes on {servers} are not in the baseline ({detail}) — they are checked as usual.",

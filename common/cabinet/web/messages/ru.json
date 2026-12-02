@@ -1548,7 +1548,7 @@
   "notice.exec.window_failed": "Окно шага плана на {server} не открыто ({reason}) — изменения шага проверятся как обычно.",
   "notice.exec.window_unclosed": "Окно шага плана на {server} не закрыто ({reason}) — изменения шага проверятся как обычно.",
   "notice.monitor.window_applied": "Шаг плана: в эталон на {servers} — {accepted}.",
-  "notice.monitor.window_unchanged": "Шаг плана не изменил проверяемого на {servers}.",
+  "notice.monitor.window_no_baseline": "На {servers} не снят эталон безопасности: изменения шагов плана этой карточки в эталон не заносятся. Эталон снимается по решению владельца.",
   "notice.monitor.window_partial": "Шаг плана: на {servers} не всё внесено в эталон ({detail}).",
   "notice.monitor.window_dangerous": "Шаг плана: опасное не принято в эталон — {objects}; откроется инцидентом.",
   "notice.monitor.window_rejected": "Шаг плана: изменения на {servers} не внесены в эталон ({detail}) — проверятся как обычно.",
