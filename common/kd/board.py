@@ -219,8 +219,17 @@ def _approved(e: dict, p: dict, by: str) -> list:
     return [_change("action", e, by, agent, action=p["action"])]
 
 
+def _brief_ordered(before: dict, after: dict, by: str) -> bool:
+    """``spec:task-brief`` added in Inbox to a card its holder keeps (KD-9548): the order of a brief to the agent
+    that already holds the card — say, a finding the analyst filed on itself — is its hand-over all the same. Its
+    holder's own label is no cue: it is at work already."""
+    names = _names(after.get("assignee"))
+    return (after.get("status") == "Inbox" and bool(names) and by != "agent:" + names[0]
+            and BRIEF_SPEC in (after.get("labels") or []) and BRIEF_SPEC not in (before.get("labels") or []))
+
+
 def _changed(e: dict, p: dict, by: str) -> list:
-    """A new status or a new assignee, and a ready brief."""
+    """A new status or a new assignee (an ordered brief counts as one), and a ready brief."""
     if p.get("wake") is False:  # the Inbox -> To Do of an approved plan: the approval wakes the agent
         return []
     before, after = p.get("before") or {}, p.get("after") or {}
@@ -231,7 +240,8 @@ def _changed(e: dict, p: dict, by: str) -> list:
         out.append(_change("brief", e, by, [COORDINATOR], title=p.get("title", ""), status="Inbox",
                            old_status=before.get("status")))
     if before.get("status") == after.get("status") and before.get("assignee") == after.get("assignee"):
-        return out
+        if not _brief_ordered(before, after, by):
+            return out
     if before.get("status") != after.get("status"):
         # a person sending a card back from Review or Blocked: the assignee continues by the thread
         back = (by.startswith("user:") and before.get("status") in BACK_TO_WORK

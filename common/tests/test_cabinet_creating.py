@@ -94,6 +94,19 @@ def test_request_brief_drops_a_ready_brief_and_another_spec_and_refuses_outside_
     assert exc.value.kind == "refused"
 
 
+def test_request_brief_on_a_card_the_analyst_filed_on_itself_wakes_it(env):
+    from kd.cabinet import commands
+
+    commands.install(env.store, lambda agent: agent == "analyst")
+    # KD-9548: the analyst's finding sits in Inbox on the analyst; BOSS's order changes only the label
+    card = env.card(status="Inbox", assignee="@analyst", created_by="@analyst")
+    request = {"op": "boss.request-brief", "agent": "boss", "task": card.id, "revision": card.revision,
+               "comment": "Написать ТЗ"}
+    assert env.call("digi", request)["card"]["labels"] == ["spec:task-brief"]
+    [command] = env.store.commands(card=card.id)
+    assert command["agent"] == "analyst" and command["kind"] == "assigned"
+
+
 def test_an_open_card_of_the_same_title_is_returned(env):
     open_ = env.card(title="Отчёт по расходам", status="Inbox")
     look = _look(env, "отчёт по расходам")

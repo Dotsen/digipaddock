@@ -206,6 +206,27 @@ def test_a_brief_ready_label_already_there_wakes_nobody(db):
     assert db.commands(card=card.id) == [] and [c["kind"] for c in db.commands(card=other.id)] == []
 
 
+def test_a_brief_ordered_on_a_card_the_analyst_holds_wakes_it_once(db):
+    # KD-9548: the analyst filed its finding on itself, BOSS then ordered the brief — only the label changes
+    card = _card(db, assignee="@analyst", created_by="@analyst")
+    _edit(db, card, {"assignee": "@analyst", "labels_add": ["spec:task-brief"]}, actor="agent:boss")
+    [command] = db.commands(card=card.id)
+    assert command["agent"] == "analyst" and command["kind"] == "assigned"
+    assert command["text"] == f"[board] {card.id} assigned to you" and command["initiator"] == "agent:boss"
+    _edit(db, card, {"title": "Work, better"}, actor="agent:boss")  # the label stays: no second order
+    assert len(db.commands(card=card.id)) == 1
+
+
+def test_a_brief_label_of_its_holder_or_outside_inbox_wakes_nobody(db):
+    own = _card(db, assignee="@analyst")
+    _edit(db, own, {"labels_add": ["spec:task-brief"]}, actor="agent:analyst")  # at work already
+    started = _card(db, assignee="@analyst", status="In Progress")
+    _edit(db, started, {"labels_add": ["spec:task-brief"]}, actor="agent:boss")  # not a brief to write in Inbox
+    nobody = _card(db)
+    _edit(db, nobody, {"labels_add": ["spec:task-brief"]}, actor="agent:boss")  # no holder to wake
+    assert [db.commands(card=c.id) for c in (own, started, nobody)] == [[], [], []]
+
+
 def test_a_continue_for_a_reassigned_card_is_stale(db):
     hosted = lambda agent: agent in HOSTED  # noqa: E731
     card = _card(db, assignee="@analyst", status="Review")
