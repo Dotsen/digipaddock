@@ -324,7 +324,7 @@ def as_user(host, calls):
     return run
 
 
-def job(host, board, *args, first=NOW - 30 * DAY, agents=("analyst", "dev")):
+def job(host, board, *args, first=NOW - 30 * DAY, agents=("analyst", "dev"), now=NOW):
     state = host["tmp"] / "state.json"
     if first is not None and not state.exists():
         cc.write_state(str(state), first)
@@ -338,7 +338,7 @@ def job(host, board, *args, first=NOW - 30 * DAY, agents=("analyst", "dev")):
         as_user=as_user(host, calls),
         agents=list(agents),
         user_of=lambda name: f"u-{name}",
-        now=NOW,
+        now=now,
         out=out,
     )
     return rc, out.getvalue(), calls
@@ -512,6 +512,98 @@ def test_report_before_the_first_run_writes_no_state(host):
     board = Board()
     rc, out, _ = job(host, board, "--report", first=None)
     assert rc == 0 and not (host["tmp"] / "state.json").exists()
+
+
+# --- KD-9546: the one-time cleanup of what accumulated before the first run ------------------------------------------
+
+
+def test_include_accumulated_removes_what_closed_before_the_first_run(host):
+    board = Board()
+    board.card("KD-1", ("Done", NOW - 9 * DAY))  # after the boundary: due as every day
+    board.card("KD-4", ("Done", NOW - 40 * DAY))  # before the boundary
+    board.card("KD-6", ("Cancelled", NOW - 35 * DAY))  # before it, a worktree with changes
+    board.card("KD-8", ("Done", NOW - 50 * DAY), ("In Progress", NOW - 1 * DAY))  # back in work
+    paths = [tmp_dir(host, a, c) for a in ("analyst", "dev") for c in ("KD-1", "KD-4", "KD-6")]
+    open_tmp = tmp_dir(host, "dev", "KD-8")
+    tree4, _ = card_tree(host, "KD-4")
+    tree6, _ = card_tree(host, "KD-6", host_files=False)
+    (tree6 / "draft.txt").write_text("mine", encoding="utf-8")
+    other = host["work"] / "OldClone"
+    other.mkdir()
+    (other / "f").write_text("y" * 2048, encoding="utf-8")
+    rc, out, calls = job(host, board, "--include-accumulated")
+    assert rc == 0, out
+    assert not any(p.exists() for p in paths), out
+    assert open_tmp.exists() and not tree4.exists() and tree6.exists() and other.exists()
+    assert set(branches(host["clone"])) == {"main", "agent/KD-6-work"}
+    assert f"kept: worktree {tree6} — changes or untracked files: ?? draft.txt" in out
+    assert f"other: {other} — 0.0 MB" in out
+    assert "summary: removed 8, kept 2" in out, out  # 6 tmp, a worktree and its branch; the tree and its branch
+
+
+def test_include_accumulated_moves_the_boundary_to_what_it_covered(host):
+    """A card closed before the first run but less than N days ago is not due yet: the boundary goes back to
+    now - N days, so the daily job takes it when its days are up."""
+    board = Board()
+    board.card("KD-5", ("Done", NOW - 4 * DAY))
+    path = tmp_dir(host, "dev", "KD-5")
+    rc, out, _ = job(host, board, "--include-accumulated", first=NOW - 2 * DAY)
+    assert rc == 0 and path.exists()
+    assert "cards due later 1" in out
+    state = json.loads((host["tmp"] / "state.json").read_text(encoding="utf-8"))
+    assert state == {"first_run": _ts(NOW - 7 * DAY)}
+    rc, out, _ = job(host, board, now=NOW + 3 * DAY)
+    assert rc == 0 and not path.exists(), out
+
+
+def test_include_accumulated_never_moves_the_boundary_forward(host):
+    board = Board()
+    rc, out, _ = job(host, board, "--include-accumulated", first=NOW - 30 * DAY)
+    assert rc == 0
+    state = json.loads((host["tmp"] / "state.json").read_text(encoding="utf-8"))
+    assert state == {"first_run": _ts(NOW - 30 * DAY)}
+
+
+def test_include_accumulated_with_report_deletes_nothing_and_lists_it(host):
+    board = Board()
+    board.card("KD-4", ("Done", NOW - 40 * DAY))
+    path = tmp_dir(host, "dev", "KD-4")
+    tree, _ = card_tree(host, "KD-4")
+    other = host["work"] / "OldClone"
+    other.mkdir()
+    rc, out, calls = job(host, board, "--report", "--include-accumulated")
+    assert rc == 0 and path.exists() and tree.exists()
+    assert not any(argv[0] == "rm" or argv[3] == "git" for _, argv in calls)
+    assert f"due: {path}" in out and f"due: worktree {tree}" in out
+    assert f"other: {other} — 0.0 MB" in out
+    state = json.loads((host["tmp"] / "state.json").read_text(encoding="utf-8"))
+    assert state == {"first_run": _ts(NOW - 30 * DAY)}
+
+
+def test_the_session_hosts_claude_folder_is_not_an_other_folder(host):
+    board = Board()
+    (host["work"] / ".claude").mkdir()
+    cache = host["work"] / ".cache"  # a tool's cache is listed: the owner decides on it
+    cache.mkdir()
+    rc, out, _ = job(host, board, "--report", "--include-accumulated")
+    assert rc == 0 and "other: " in out and ".claude" not in out
+    assert f"other: {cache} — 0.0 MB" in out
+    assert "accumulated: dev folders in work/ that are neither a clone nor a card's worktree: 1," in out
+
+
+def test_the_catalog_runs_the_one_time_cleanup_through_its_setup_script():
+    from pathlib import Path
+
+    from kd import factory_ops
+
+    repo = Path(__file__).resolve().parents[2]
+    catalog = factory_ops.load_catalog(str(repo / "common" / "coordination" / "factory.json"))
+    script = "common/install/card_cleanup_setup.sh"
+    assert catalog.mode("card-cleanup", "accumulated").run == (script, "accumulated")
+    assert catalog.mode("card-cleanup", "report").run == (script, "report")
+    assert os.access(repo / script, os.X_OK)
+    text = (repo / script).read_text(encoding="utf-8")
+    assert "run --include-accumulated" in text and "run --report --include-accumulated" in text
 
 
 def test_closed_at_reads_older_pages():

@@ -9,8 +9,12 @@ Two entry points:
 - ``run [--report] [--days N]`` — the daily root job (digipaddock-card-cleanup.timer): a card in Done or Cancelled
   for ``N`` (7) days or more, closed no earlier than the job's first run and not back in work since, loses
   ``work/tmp/cards/<card>/`` of every registered agent and dev's worktree and merged branches by the same rules.
-  ``--report`` deletes nothing. Every run ends with the summary of what accumulated before the first run: that is
-  never deleted here — a one-time cleanup is a card of its own, with the owner's approval.
+  ``--report`` deletes nothing (it lists what is due). Every run ends with the summary of what accumulated before
+  the first run: the daily job never deletes that.
+- ``run --include-accumulated [--report]`` — the one-time cleanup of that (KD-9546), the factory's
+  ``card-cleanup accumulated`` with the owner's signature: the same rules without the boundary, which then goes
+  back to ``now - N`` days (what closed before it went through this run); the folders of dev's ``work/`` that are
+  neither a clone nor a card's worktree are listed one by one for the owner's decision, never deleted.
 
 What is never deleted: a worktree with changes or untracked files (the session host's own ``.claude/`` and
 ``.mcp.json`` excepted), a locked one, or one whose HEAD is not in ``origin/<target>``; a branch with commits outside
@@ -475,7 +479,8 @@ def work_entries(
     paths = {c.path for c in clones}
     for name in sorted(os.listdir(work)):
         path = f"{work}/{name}"
-        if path in paths or name == "tmp" or not _plain_dir(path):
+        # .claude is the session host's own, never a leftover
+        if path in paths or name in ("tmp", ".claude") or not _plain_dir(path):
             continue
         for clone in clones:
             rest = name[len(os.path.basename(clone.path)) + 1 :]
@@ -568,10 +573,16 @@ def run_job(
     first: Optional[float],
     days: int = KEEP_DAYS,
     report: bool = False,
+    accumulated: bool = False,
     out=sys.stdout,
 ) -> int:
-    """One run: delete what is due (unless ``report``), then the summary of what accumulated before ``first``."""
+    """One run: delete what is due (unless ``report``), then the summary of what accumulated before ``first``.
+    ``accumulated`` (the one-time cleanup, KD-9546): no boundary — a card closed before ``first`` is due by the same
+    ``days`` — and every folder of dev's ``work/`` that is neither a clone nor a card's worktree is a line of its own
+    (``other: <path> — <size>``), for the owner's decision; nothing of those is deleted."""
     boundary = now if first is None else first
+    if accumulated:
+        boundary = float("-inf")
     closed = closed_cards(ctx.client)
     tmp = tmp_entries(ctx.agents, ctx.agents_root)
     worktree_cards, other_dirs = work_entries(ctx.clones, ctx.agents_root)
@@ -650,6 +661,19 @@ def run_job(
             if proc.returncode != 0:
                 print(f"kept: {clone.path} — {_last(proc)}", file=out)
                 kept += 1
+    else:  # what a run would take: the rules of git are checked only when it runs
+        for entry in tmp:
+            if entry.name in due:
+                print(f"due: {entry.path}", file=out)
+        for card in sorted(due):
+            for clone in worktree_cards.get(card, ()):
+                print(f"due: worktree {clone.path}.{card}", file=out)
+            for clone in ctx.clones:
+                if card in branches[clone.path]:
+                    print(f"due: {branches[clone.path][card]} branches agent/{card}-… in {clone.path}", file=out)
+    if accumulated:
+        for path in other_dirs:
+            print(f"other: {path} — {_mb(size_of(path))}", file=out)
     # what accumulated before the first run: a summary only
     rows = [
         (
@@ -796,6 +820,7 @@ def main(
             )
             p.add_argument("--report", action="store_true")
             p.add_argument("--days", type=int, default=KEEP_DAYS)
+            p.add_argument("--include-accumulated", action="store_true")
             try:
                 a = p.parse_args(argv[1:])
             except SystemExit:
@@ -828,17 +853,28 @@ def main(
                 )  # the boundary: what closed before it is only reported
                 first = now
             try:
-                return run_job(
-                    ctx, now=now, first=first, days=a.days, report=a.report, out=out
+                rc = run_job(
+                    ctx,
+                    now=now,
+                    first=first,
+                    days=a.days,
+                    report=a.report,
+                    accumulated=a.include_accumulated,
+                    out=out,
                 )
             except CabinetError as exc:
                 print(f"cleanup: the cabinet: {exc}", file=out)
                 return 1
+            if a.include_accumulated and not a.report and now - a.days * 86400 < first:
+                # every card closed before now - days went through this run's rules: the daily job takes the rest
+                write_state(state_path, now - a.days * 86400)
+            return rc
     except CleanupError as exc:
         print(f"cleanup: {exc}", file=out)
         return 1
     print(
-        "usage: card_cleanup.py merged <project> <N> <sha> [--release] | run [--report] [--days N]",
+        "usage: card_cleanup.py merged <project> <N> <sha> [--release] | run [--report] [--days N] "
+        "[--include-accumulated]",
         file=sys.stderr,
     )
     return 2
