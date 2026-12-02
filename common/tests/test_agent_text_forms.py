@@ -123,7 +123,7 @@ def test_dev_no_longer_waits_by_blocking_the_card():
 
 def test_sysadmin_and_analyst_wait_by_finish():
     sysadmin, analyst = text_of("sysadmin"), text_of("analyst")
-    assert "--outcome wait_dependency" in sysadmin and "--outcome review" in sysadmin
+    assert "--outcome wait_dependency" in sysadmin and "--outcome wait_until" in sysadmin  # a fixed P-n (KD-9540)
     assert "--outcome wait_user" in analyst
     handoff = next(line for line in analyst.splitlines() if "Hand the card over in one write" in line)
     assert "without `kd-work finish`" in handoff

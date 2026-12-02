@@ -1252,8 +1252,9 @@ def _worker(op):
             council_rounds.gate(ctx, ctx.store.card(card.id), agent, "handin", plan.changes)
         if body.get("status") in (outcomes.REVIEW, outcomes.DONE):
             # the same guards as kd-work finish --outcome review|done: the council's findings, open help, an
-            # aggregate's stages, the closing policy
-            outcomes.hand_in(ctx, ctx.store.card(card.id), agent, body["status"])
+            # aggregate's stages, the closing policy, the final summary the same edit may bring
+            outcomes.hand_in(ctx, ctx.store.card(card.id), agent, body["status"],
+                             summary=body.get("final_summary") is not None)
         activity = None
         if op == "edit":
             labels = [v for v in card.labels if v not in plan.changes.get("labels_remove", ())]

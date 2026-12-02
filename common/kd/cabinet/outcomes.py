@@ -31,6 +31,7 @@ SETTLED = ("missing_next_step", "outcome_refused")  # what an applied outcome or
 NOTE_MAX = 300
 REFS_MAX = 20
 SESSION = re.compile(r"[0-9a-f]{12}")
+SUMMARY_FIRST = ("sysadmin",)  # agents whose card goes to Review or Done only with its final summary (KD-9540)
 
 
 def owes_outcome(record, agent: str) -> bool:
@@ -92,14 +93,18 @@ def done_refusal(ctx, record, agent: str) -> Optional[str]:
     return f"{record.id} has open conditions: {'; '.join(parts)}" if parts else None
 
 
-def hand_in_refusal(ctx, record, agent: str, status: str) -> Optional[str]:
+def hand_in_refusal(ctx, record, agent: str, status: str, summary: bool = False) -> Optional[str]:
     """Why the agent may not move its own card to ``status`` (Review or Done) now, or None — what the card says,
-    checked again when an outcome applies: its open help, Review only from In Progress and not of an aggregate
-    with open stages (its stages move it), Done only from In Progress or Review within the closing policy."""
+    checked again when an outcome applies: its open help, the final summary of an agent that hands in only with
+    one (``summary``: the same edit brings it), Review only from In Progress and not of an aggregate with open
+    stages (its stages move it), Done only from In Progress or Review within the closing policy."""
     helped = _open_help(ctx.store, record, agent)
     if helped:
         return (f"{record.id} has open help {', '.join(h[:8] for h in helped)}: wait for it "
                 "(--outcome wait_dependency) or let it end")
+    if agent in SUMMARY_FIRST and not summary and not record.summary.strip():
+        return (f"{record.id} has no final summary: kd-task edit {record.id} --final-summary \"<outcome>\" first "
+                "(or with --status in the same edit)")
     if status == REVIEW:
         if record.status != IN_PROGRESS:
             return f"review is from In Progress; {record.id} is {record.status}"
@@ -114,14 +119,15 @@ def hand_in_refusal(ctx, record, agent: str, status: str) -> Optional[str]:
     return None
 
 
-def hand_in(ctx, record, agent: str, status: str) -> None:
+def hand_in(ctx, record, agent: str, status: str, summary: bool = False) -> None:
     """The guards of the agent's own move of its card to Review or Done, one for both ways in — ``kd-work finish
-    --outcome review|done`` and ``kd-task edit --status Review|Done``: not past its council's findings (refused in
-    enforce, a problem in observe — ``council_rounds.gate``), then ``hand_in_refusal`` (refused in both modes)."""
+    --outcome review|done`` and ``kd-task edit --status Review|Done`` (``summary``: with ``--final-summary``): not
+    past its council's findings (refused in enforce, a problem in observe — ``council_rounds.gate``), then
+    ``hand_in_refusal`` (refused in both modes)."""
     from kd.cabinet import council_rounds  # at call time: it loads the jobs and the API
 
     council_rounds.on_finish(ctx, record, agent, "review" if status == REVIEW else "done", False)
-    why = hand_in_refusal(ctx, record, agent, status)
+    why = hand_in_refusal(ctx, record, agent, status, summary)
     if why:
         raise _refused(why)
 

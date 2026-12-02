@@ -438,30 +438,50 @@ def test_the_baseline_changes_only_by_the_owners_signed_decision_kd9056():
 
 
 def test_monitor_fixed_allowed_and_documented():
-    """Fixed a monitor problem — kd-monitor fixed and the card goes to Review; "closed" — Done; "did not help" — back to
-    In Progress. Not for sec:*/logins (only accept on the owner's word) and not to mute a problem (that is ack)."""
+    """Fixed a monitor problem — kd-monitor fixed and the card is put off 15 minutes, not sent to Review (KD-9540);
+    "closed" — Done with the summary; "did not help" — back to work. Not for sec:*/logins (only accept on the owner's
+    word) and not to mute a problem (that is ack)."""
     assert "fixed" in _forms("kd-monitor")
     events = _section("Monitor events")
     for phrase in ("verified it with `ssh-ro`", "`kd-monitor fixed P-<n> KD-<m>`",
-                   'kd-task edit KD-<m> --append-notes "fixed, waiting for the monitor recheck"',
-                   "kd-work finish KD-<m> --outcome review", "kd-task edit KD-<m> --status Review",
+                   'kd-task edit KD-<m> --append-notes "исправлено, ждём перепроверки монитора"',
+                   "kd-work finish KD-<m> --outcome wait_until --until <in 15 minutes",
+                   "— not Review", "the card stays In Progress until its event",
                    "«закрыта»", "kd-task edit KD-<m> --status Done --final-summary", "«исправление не помогло»",
                    'kd-task edit KD-<m> --status "In Progress"', "Never use `fixed` for `sec:*` or `logins`",
                    "`kd-monitor accept`", "never to silence an alert", "«ждут проверки монитором»"):
         assert phrase in events, phrase
+    for phrase in ("--outcome review", "--status Review"):
+        assert phrase not in events.split("After you fixed a monitor problem", 1)[1].split("\n- ", 1)[0], phrase
     board = _section("Board")
-    assert "`kd-monitor fixed P-<n> KD-<m>`" in board and "--outcome review" in board
+    assert "`kd-monitor fixed P-<n> KD-<m>` with `--outcome wait_until`" in board
     assert "--status Review --final-summary" not in board
+    wake = _playbook("monitor.md")
+    for phrase in ("The card is not sent to Review after `fixed`: it is put off 15 minutes",
+                   "then `kd-work finish KD-<m> --outcome done`", "put it off 15 minutes once more",
+                   "then `--outcome review`", "«ждут проверки монитором» lists the problems you marked `fixed`"):
+        assert phrase in wake, phrase
+
+
+def test_reports_take_numbers_from_commands_and_speak_the_owners_language():
+    """KD-9540: numbers counted by a command of the turn, a changed number named a correction, only the result in
+    the turn's text, notes and summary in the owner's language; Review and Done only with the summary."""
+    reports = CLAUDE_MD.split("**Reports.**", 1)[1].split("\n\n", 1)[0]
+    for phrase in ("comes from a command's output in this turn", "never by eye", "named a correction",
+                   "a card's title and summary agree", "no lines between tool calls",
+                   "card notes and the summary are in the owner's language"):
+        assert phrase in reports, phrase
+    assert "the cabinet refuses Review and Done without the summary" in _section("Board")
 
 
 def test_monitor_fixed_review_round_rules():
     """fixed — only when the checked value itself is ok (mem — wait ~10 min), oom — a refusal; the card for "closed" /
-    "did not help" is found by the label P-<n> in Review; "already closed" — Done at once; a repeated fixed — only
-    after a new fix; the Finish line in Board — Review through fixed, Done on "closed"."""
+    "did not help" is found by the label P-<n> in In Progress or Review; "already closed" — Done at once; a repeated
+    fixed — only after a new fix; the Finish line in Board — put off through fixed, Done once P-<n> closed."""
     events = _section("Monitor events")
     for phrase in ("`oom` is refused: it counts the last 24 h and closes by itself",
-                   "the events carry no card number", "the card with the label `P-<n>` in Review",
-                   "`kd-task list -s Review -p admin -l P-<n>`",
+                   "the events carry no card number", "the card with the label `P-<n>` in In Progress or Review",
+                   "`kd-task list -p admin -l P-<n>`",
                    "If `fixed` is refused (`oom`, `sec:*`, `logins`), do not send the card to Review",
                    "`playbooks/monitor.md`: read it before the first `fixed` of a session"):
         assert phrase in events, phrase
@@ -472,8 +492,8 @@ def test_monitor_fixed_review_round_rules():
         assert phrase in _playbook("monitor.md"), phrase  # when to mark and what the answers mean: on demand
     finish = next(line for line in _section("Board").splitlines() if "Finish:" in line)
     assert '--final-summary "<outcome>"`, then `kd-work finish KD-<n> --outcome done' in finish
-    assert ("a card with a `P-<n>` label goes to Review via `kd-monitor fixed P-<n> KD-<m>` and `--outcome review` first "
-            "and to Done on its «закрыта» event") in finish
+    assert ("a `P-<n>` card waits after `kd-monitor fixed P-<n> KD-<m>` with `--outcome wait_until`, Done once the "
+            "monitor closed P-<n>") in finish
 
 
 def test_claude_md_security_section():
