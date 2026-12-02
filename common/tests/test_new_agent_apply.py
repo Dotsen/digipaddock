@@ -797,12 +797,83 @@ def test_quiesce_stops_the_agent_users_processes_and_no_unit(
 
     def run(argv, **kwargs):
         calls.append(tuple(argv))
-        return SimpleNamespace(returncode=0 if argv[0] == "id" else 1)
+        return SimpleNamespace(returncode=0 if argv[0] in ("id", "systemctl") else 1, stdout="", stderr="")
 
     monkeypatch.setattr(install_apply.subprocess, "run", run)
     ops.quiesce(install_apply.disable_plan(REPO, "dev"))
-    assert calls[:2] == [("id", "digi-dev"), ("pkill", "-TERM", "-u", "digi-dev")]
-    assert not [c for c in calls if c[0] == "systemctl"]
+    assert calls[0] == ("id", "digi-dev")
+    assert [c for c in calls if c[0] != "systemctl"][1] == ("pkill", "-TERM", "-u", "digi-dev")
+    # the timers are only read: none runs a service as the agent's user, so nothing is stopped
+    assert not [c for c in calls if c[0] == "systemctl" and c[1] not in ("list-units", "show")]
+
+
+def _timer_host(states: dict[str, list[str]]):
+    """A fake subprocess.run of a host with two timers — the monitor's, run as digi-sysadmin, and one of
+    another user's; ``states`` are the ActiveState answers of each service, one per read (the last repeats)."""
+    timers = {"digipaddock-monitor.timer": ("digipaddock-monitor.service", "digi-sysadmin"),
+              "digipaddock-repo-sync.timer": ("digipaddock-repo-sync.service", "digi")}
+    users = dict(timers.values())
+    calls: list[tuple[str, ...]] = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[0] == "id":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if argv[:2] == ("systemctl", "list-units"):
+            out = "".join(f"{t} loaded active waiting x\n" for t in timers)
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        if argv[:2] == ("systemctl", "show"):
+            unit, prop = argv[-1], argv[argv.index("-p") + 1]
+            if prop == "Unit":
+                value = timers[unit][0]
+            elif prop == "User":
+                value = users[unit]
+            else:
+                answers = states.get(unit, ["inactive"])
+                value = answers.pop(0) if len(answers) > 1 else answers[0]
+            return SimpleNamespace(returncode=0, stdout=value + "\n", stderr="")
+        if argv[0] == "pgrep":
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    return run, calls
+
+
+def test_quiesce_lets_a_running_monitor_tick_finish_before_the_kill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P-965 (KD-9554): a reinstall's pkill -TERM of the agent's user killed a running tick of the monitor, which
+    # runs as the sysadmin's user — a failed unit and a page. Its timer stops first and the tick is let finish.
+    ops = _ops(tmp_path)
+    run, calls = _timer_host({"digipaddock-monitor.service": ["activating", "activating", "inactive"]})
+    monkeypatch.setattr(install_apply.subprocess, "run", run)
+    sleeps: list[float] = []
+    monkeypatch.setattr(install_apply.time, "sleep", sleeps.append)
+    ops.quiesce(install_apply.disable_plan(REPO, "sysadmin"))
+    stop = calls.index(("systemctl", "stop", "digipaddock-monitor.timer"))
+    kill = calls.index(("pkill", "-TERM", "-u", "digi-sysadmin"))
+    reads = [i for i, c in enumerate(calls) if c[-1] == "digipaddock-monitor.service" and "ActiveState" in c]
+    assert stop < reads[0] and len(reads) == 3 and reads[-1] < kill
+    assert sleeps[:2] == [1, 1]
+    # another user's timer is left alone
+    assert not [c for c in calls if c[:2] == ("systemctl", "stop") and "digipaddock-repo-sync.timer" in c]
+
+
+def test_quiesce_kills_a_tick_that_outlasts_its_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the wait is bounded by the units' TimeoutStartSec; a tick still running after it is stopped as before
+    ops = _ops(tmp_path)
+    run, calls = _timer_host({"digipaddock-monitor.service": ["activating"]})
+    monkeypatch.setattr(install_apply.subprocess, "run", run)
+    clock = iter(range(0, 10_000, 100))
+    monkeypatch.setattr(install_apply.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(install_apply.time, "sleep", lambda s: None)
+    ops.quiesce(install_apply.disable_plan(REPO, "sysadmin"))
+    reads = [c for c in calls if c[-1] == "digipaddock-monitor.service" and "ActiveState" in c]
+    assert 1 <= len(reads) <= install_apply.TIMER_RUN_WAIT // 100 + 1
+    assert ("pkill", "-TERM", "-u", "digi-sysadmin") in calls
 
 
 def test_installer_grants_no_sudoers_and_enables_no_unit() -> None:

@@ -47,6 +47,10 @@ from kd.registry import RegistryError, load_registry, read_json_object
 GRANTS_DIR = "/var/lib/digipaddock/grants"
 GRANTS_SCHEMA = 1
 _SUDO_RULE = re.compile(r"^\s+\(([a-z][a-z0-9-]{0,31})\) NOPASSWD: (.+)$")
+# How long quiesce lets a timer's running service finish before the kill: the monitor units' TimeoutStartSec
+# (a tick waits for the button's check, then runs its own); killed mid-run it is a failed unit and a page.
+TIMER_RUN_WAIT = 620
+_BUSY_STATES = ("activating", "active", "deactivating", "reloading")
 
 
 class ApplyError(RuntimeError):
@@ -332,6 +336,35 @@ def _run(*argv: str, allow_absent: bool = False, pass_fds: Sequence[int] = ()) -
         # the last line of stderr says why («runuser failed (1)» alone told the owner nothing)
         why = next((line.strip() for line in reversed((result.stderr or "").splitlines()) if line.strip()), "")
         raise ApplyError(f"{argv[0]} failed ({result.returncode})" + (f": {why[-200:]}" if why else ""))
+
+
+def _unit_property(unit: str, prop: str) -> str:
+    result = subprocess.run(
+        ("systemctl", "show", "-p", prop, "--value", unit), check=False, capture_output=True, text=True
+    )
+    return (result.stdout or "").strip() if result.returncode == 0 else ""
+
+
+def _let_timer_runs_finish(user: str) -> None:
+    """Stop the platform's timers whose service runs as ``user`` and wait, up to TIMER_RUN_WAIT, for a run
+    already going; the module's setup turns its timers back on. A run past the wait is killed as before."""
+    listed = subprocess.run(
+        ("systemctl", "list-units", "--type=timer", "--all", "--plain", "--no-legend", "digipaddock-*.timer"),
+        check=False, capture_output=True, text=True,
+    )
+    timers = [line.split()[0] for line in (listed.stdout or "").splitlines() if line.strip()]
+    owned = []
+    for timer in timers:
+        service = _unit_property(timer, "Unit")
+        if service and _unit_property(service, "User") == user:
+            owned.append((timer, service))
+    if not owned:
+        return
+    _run("systemctl", "stop", *(timer for timer, _ in owned))
+    deadline = time.monotonic() + TIMER_RUN_WAIT
+    for _, service in owned:
+        while _unit_property(service, "ActiveState") in _BUSY_STATES and time.monotonic() < deadline:
+            time.sleep(1)
 
 
 def _clear_dir(path: str, *, remove: bool) -> None:
@@ -776,11 +809,13 @@ class SystemOperations:
             return False
 
     def quiesce(self, plan: Plan) -> None:
-        """Every process of the agent's user stops, its session-host sessions included."""
+        """Every process of the agent's user stops, its session-host sessions included; a timer's run as that
+        user (the monitor's tick) is let finish first."""
         user = plan.manifest.user
         if user == DEFAULT_USER:
             raise ApplyError("shared base-user agents need a targeted stop operation")
         if subprocess.run(("id", user), capture_output=True).returncode == 0:
+            _let_timer_runs_finish(user)
             _run("pkill", "-TERM", "-u", user, allow_absent=True)
             for _ in range(50):
                 if subprocess.run(

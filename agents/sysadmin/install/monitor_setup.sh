@@ -75,7 +75,8 @@ write_dropin() {  # write_dropin <file>: atomically, root-owned
 }
 
 wait_idle() {  # a running tick finishes — stopped mid-run it is a failed unit and a kd-alert page; no longer
-  # than the units' TimeoutStartSec (620 s), after which the stop in install_all ends it as before
+  # than the units' TimeoutStartSec (620 s), after which the stop in install_all ends it as before. A reinstall
+  # through new_agent.sh has let it finish already: its quiesce stops these timers and waits before the pkill.
   local unit state i
   for unit in digipaddock-monitor.service digipaddock-monitor-check.service; do
     for ((i = 0; i < 620; i++)); do
