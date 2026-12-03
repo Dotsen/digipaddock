@@ -194,6 +194,13 @@ AGENT_DIR_EDIT_DENY = (
 # passes an empty .git directory by to the parent, as if it were absent.
 WORK_GIT = ".git"
 WORK_GIT_STUB_MODE = 0o555
+# What the stub holds, each entry root's, empty and unwritable (WORK_GIT_ENTRY_MODE). For a .git directory in its cwd
+# Claude Code's sandbox (2.1.289) denies writing these, and bubblewrap makes a mount point for a missing one, which it
+# cannot in a directory nobody writes: with the empty stub every command of every agent failed with "bwrap: Can't
+# create file at work/.git/hooks" (03.12.2026). None of them makes a repository for git, which needs HEAD, objects and
+# refs. Each new Claude Code version is probed with a sandboxed command before agents get it (docs/install.md).
+WORK_GIT_STUB = {"hooks": "dir", "config": "file", "config.lock": "file", "config.worktree": "file"}
+WORK_GIT_ENTRY_MODE = {"dir": 0o555, "file": 0o444}
 # A folder's CLAUDE.md under work/: a developer's clones (work/<Repo>/…) keep their tracked CLAUDE.md editable for a
 # pull request, so the holder of git.develop is denied it in its temp folder only, which holds no clone.
 WORK_INSTRUCTIONS = "work/**/CLAUDE.md"

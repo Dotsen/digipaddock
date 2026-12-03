@@ -36,7 +36,7 @@ from kd.launch import (
     render_plan,
 )
 from kd.manifest import load_manifest
-from kd.policy import SCHEMA_VERSION, compile_policy, render_policy
+from kd.policy import SCHEMA_VERSION, WORK_GIT_STUB, compile_policy, render_policy
 from kd.registry import load_registry, read_json_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -463,31 +463,73 @@ FS_REFUSALS = [
         ".mcp.json must be absent",
     ),
     # KD-9482: a repository at work/'s top is the one Claude Code's own git finds for its cwd, outside the sandbox
-    ("work .git the agent's repository", _put(WORK_GIT, AGENT_DIR), ".git must be root's empty stub or absent"),
+    ("work .git the agent's repository", _put(WORK_GIT, AGENT_DIR), ".git must be root's stub or absent"),
     (
         "work .git the agent's empty read-only directory",
         _put(WORK_GIT, Node("dir", AGENT_UID, 0o555)),
-        ".git must be root's empty stub",
+        ".git must be root's stub",
     ),
-    ("work .git root's writable directory", _put(WORK_GIT, ROOT_DIR), ".git must be root's empty stub"),
+    ("work .git root's writable directory", _put(WORK_GIT, ROOT_DIR), ".git must be root's stub"),
     (
-        "work .git root's stub with content",
+        "work .git root's stub with a repository's HEAD",
+        lambda fs: (
+            _put(WORK_GIT, Node("dir", 0, 0o555))(fs),
+            _put(f"{WORK_GIT}/HEAD", Node("file", 0, 0o444))(fs),
+        ),
+        ".git must be root's stub",
+    ),
+    (
+        "work .git root's stub with a writable config",
         lambda fs: (
             _put(WORK_GIT, Node("dir", 0, 0o555))(fs),
             _put(f"{WORK_GIT}/config", ROOT_FILE)(fs),
         ),
-        ".git must be root's empty stub",
+        ".git must be root's stub",
     ),
-    ("work .git a symlink", _put(WORK_GIT, Node("link", AGENT_UID, 0o777)), ".git must be root's empty stub"),
-    ("work .git root's symlink", _put(WORK_GIT, Node("link", 0, 0o777)), ".git must be root's empty stub"),
-    ("work .git root's empty file", _put(WORK_GIT, Node("file", 0, 0o444)), ".git must be root's empty stub"),
+    (
+        "work .git root's stub with a config of content",
+        lambda fs: (
+            _put(WORK_GIT, Node("dir", 0, 0o555))(fs),
+            _put(f"{WORK_GIT}/config", Node("file", 0, 0o444))(fs),
+            fs.data.__setitem__(f"{WORK_GIT}/config", b"[core]\n\tfsmonitor = x\n"),
+        ),
+        ".git must be root's stub",
+    ),
+    (
+        "work .git root's stub with the agent's config",
+        lambda fs: (
+            _put(WORK_GIT, Node("dir", 0, 0o555))(fs),
+            _put(f"{WORK_GIT}/config", Node("file", AGENT_UID, 0o444))(fs),
+        ),
+        ".git must be root's stub",
+    ),
+    (
+        "work .git root's stub with a hook",
+        lambda fs: (
+            _put(WORK_GIT, Node("dir", 0, 0o555))(fs),
+            _put(f"{WORK_GIT}/hooks", Node("dir", 0, 0o555))(fs),
+            _put(f"{WORK_GIT}/hooks/post-checkout", Node("file", 0, 0o555))(fs),
+        ),
+        ".git must be root's stub",
+    ),
+    (
+        "work .git root's stub with hooks a file",
+        lambda fs: (
+            _put(WORK_GIT, Node("dir", 0, 0o555))(fs),
+            _put(f"{WORK_GIT}/hooks", Node("file", 0, 0o444))(fs),
+        ),
+        ".git must be root's stub",
+    ),
+    ("work .git a symlink", _put(WORK_GIT, Node("link", AGENT_UID, 0o777)), ".git must be root's stub"),
+    ("work .git root's symlink", _put(WORK_GIT, Node("link", 0, 0o777)), ".git must be root's stub"),
+    ("work .git root's empty file", _put(WORK_GIT, Node("file", 0, 0o444)), ".git must be root's stub"),
     (
         "work .git a gitfile",
         lambda fs: (
             _put(WORK_GIT, Node("file", AGENT_UID, 0o444))(fs),
             fs.data.__setitem__(WORK_GIT, b"gitdir: ../elsewhere\n"),
         ),
-        ".git must be root's empty stub",
+        ".git must be root's stub",
     ),
 ]
 
@@ -545,6 +587,23 @@ def test_work_git_may_be_the_stub_or_the_sandbox_mount_point(policies, registry,
     fs = installed("boss", render_policy(policies["boss"]))
     _put(WORK_GIT, node)(fs)
     assert _plan("boss", b"", registry, fs=fs).model == "sonnet"
+
+
+def _full_stub(fs: FakeFS) -> None:
+    _put(WORK_GIT, Node("dir", 0, 0o555))(fs)
+    for name, kind in launch.WORK_GIT_STUB.items():
+        _put(f"{WORK_GIT}/{name}", Node(kind, 0, 0o555 if kind == "dir" else 0o444))(fs)
+
+
+def test_work_git_may_be_the_stub_with_the_entries_the_sandbox_denies(policies, registry):
+    """03.12.2026: bubblewrap cannot make a mount point in root's unwritable stub, so it holds them, empty."""
+    fs = installed("boss", render_policy(policies["boss"]))
+    _full_stub(fs)
+    assert _plan("boss", b"", registry, fs=fs).model == "sonnet"
+
+
+def test_the_launch_knows_the_stub_of_the_policy():
+    assert launch.WORK_GIT_STUB == WORK_GIT_STUB
 
 
 def test_clones_below_work_are_no_repository_at_its_top(policies, registry):

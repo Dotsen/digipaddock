@@ -365,11 +365,11 @@ def test_every_path_denied_in_the_agents_folder_exists_after_the_install(host: H
     assert not missing, f"make them in the install (kd.install_plan) or list them in DENIED_MADE_ELSEWHERE: {missing}"
 
 
-def test_work_git_is_roots_empty_stub(host: Host) -> None:
+def test_work_git_is_roots_stub(host: Host) -> None:
     text = render_plan(host.plan())
     assert (
-        "dir /srv/digipaddock-agents/boss/work/.git: root:root 0555, empty: the sandbox's denied path always exists"
-        in text
+        "dir /srv/digipaddock-agents/boss/work/.git: root:root 0555, only empty hooks, config, config.lock,"
+        " config.worktree: the sandbox's denied paths always exist" in text
     )
 
 

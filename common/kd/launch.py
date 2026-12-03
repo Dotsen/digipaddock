@@ -55,6 +55,8 @@ WORK_RUNTIME_DIRS = frozenset({".cc-writes"})
 # A repository at work/'s top is the one git finds for the session's cwd, and Claude Code runs git there outside
 # the sandbox: its config could name an fsmonitor or an ssh program. Clones live a level below, work/<Repo>/.git.
 WORK_GIT = ".git"
+# The entries of root's stub at work/.git (kd.policy WORK_GIT_STUB, the same table: a test holds them equal).
+WORK_GIT_STUB = {"hooks": "dir", "config": "file", "config.lock": "file", "config.worktree": "file"}
 # Group or other write bits; a POSIX ACL that grants write shows up in the group bits.
 SHARED_WRITE = stat.S_IWGRP | stat.S_IWOTH
 
@@ -482,25 +484,34 @@ def _check_work(fs: Filesystem, work: str, uid: int) -> None:
         runtime = _runtime_only if kind == "dir" else _mount_point
         if not runtime(fs, path, uid):
             raise LaunchError(f"{path} must be absent or root's")
-    # No repository of any kind or owner — directory, gitfile or link; only the install's empty root stub (KD-9541)
+    # No repository of any kind or owner — directory, gitfile or link; only the install's root stub (KD-9541)
     # or, before it, the sandbox's mount point for the denied path.
     path = f"{work}/{WORK_GIT}"
     if fs.node(path) is not None and not _git_stub(fs, path) and not _mount_point(fs, path, uid):
         raise LaunchError(
-            f"{path} must be root's empty stub or absent: no repository at the top of work/ (clones live in work/<Repo>/)"
+            f"{path} must be root's stub or absent: no repository at the top of work/ (clones live in work/<Repo>/)"
         )
 
 
 def _git_stub(fs: Filesystem, path: str) -> bool:
-    """The empty directory root keeps at work/.git, writable by nobody: git passes it by to the parent."""
-    node = fs.node(path)
-    return (
-        node is not None
-        and node.kind == "dir"
-        and node.uid == ROOT_UID
-        and not node.mode & 0o222
-        and not fs.names(path)
-    )
+    """The directory root keeps at work/.git, writable by nobody and holding nothing but root's empty unwritable
+    entries the sandbox denies there (WORK_GIT_STUB; none, the stub of KD-9541's first release): git passes it by."""
+
+    def unwritable_root(node: Node | None, kind: str) -> bool:
+        return node is not None and node.kind == kind and node.uid == ROOT_UID and not node.mode & 0o222
+
+    if not unwritable_root(fs.node(path), "dir"):
+        return False
+    for name in fs.names(path):
+        kind = WORK_GIT_STUB.get(name)
+        entry = f"{path}/{name}"
+        if kind is None or not unwritable_root(fs.node(entry), kind):
+            return False
+        if kind == "dir" and fs.names(entry):
+            return False
+        if kind == "file" and fs.read(entry, 0)[1]:
+            return False
+    return True
 
 
 def _mount_point(fs: Filesystem, path: str, uid: int) -> bool:

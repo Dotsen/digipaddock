@@ -17,6 +17,7 @@ import pytest
 from kd import install_apply
 from kd.install_apply import ApplyError, disable, install
 from kd.install_plan import GENERATED_RUNTIME, Action, Plan
+from kd.policy import WORK_GIT_STUB
 
 
 def _plan() -> Plan:
@@ -200,11 +201,39 @@ def _make_stub(path: Path) -> None:
     assert install_apply._git_stub_matches(str(path))
 
 
-def test_the_stub_is_made_empty_and_unwritable(tmp_path: Path, stub_owner: None) -> None:
+def test_the_stub_is_made_with_empty_unwritable_entries(tmp_path: Path, stub_owner: None) -> None:
     stub = _work(tmp_path)
     _make_stub(stub)
     assert stub.is_dir() and stat.S_IMODE(stub.stat().st_mode) == 0o555
+    assert sorted(os.listdir(stub)) == sorted(WORK_GIT_STUB)
+    for name, kind in WORK_GIT_STUB.items():
+        info = os.lstat(stub / name)
+        assert stat.S_IMODE(info.st_mode) == (0o555 if kind == "dir" else 0o444)
+        assert stat.S_ISDIR(info.st_mode) if kind == "dir" else info.st_size == 0
     _make_stub(stub)  # a second install changes nothing
+
+
+def test_the_stub_holds_what_the_sandbox_denies_in_a_git_directory() -> None:
+    """Claude Code 2.1.289 on stage, 03.12.2026: hooks, config, config.lock, config.worktree — each missing one failed
+    every command with bwrap's "Can't create file at work/.git/<entry>", in this order."""
+    assert WORK_GIT_STUB == {"hooks": "dir", "config": "file", "config.lock": "file", "config.worktree": "file"}
+
+
+def test_the_first_releases_empty_stub_is_completed(tmp_path: Path, stub_owner: None) -> None:
+    stub = _work(tmp_path)
+    stub.mkdir(mode=0o555)
+    _make_stub(stub)
+
+
+def test_a_stub_missing_an_entry_is_completed(tmp_path: Path, stub_owner: None) -> None:
+    stub = _work(tmp_path)
+    _make_stub(stub)
+    stub.chmod(0o755)
+    (stub / "config.worktree").chmod(0o644)
+    (stub / "config.worktree").unlink()
+    stub.chmod(0o555)
+    assert not install_apply._git_stub_matches(str(stub))
+    _make_stub(stub)
 
 
 @pytest.mark.parametrize("mode", [0o755, 0o700])
@@ -228,8 +257,23 @@ def test_the_sandboxs_stale_mount_point_gives_way_to_the_stub(tmp_path: Path, st
         lambda p: p.write_text("gitdir: ../elsewhere\n"),
         lambda p: (p.touch(), p.chmod(0o644)),  # empty, but the agent's writable file: not a mount point
         lambda p: p.symlink_to(p.parent),
+        lambda p: (p.mkdir(), (p / "HEAD").touch()),
+        lambda p: (p.mkdir(), (p / "hooks").mkdir(), (p / "hooks" / "post-checkout").write_text("#!/bin/sh\n")),
+        lambda p: (p.mkdir(), (p / "hooks").touch()),
+        lambda p: (p.mkdir(), (p / "config").symlink_to(p.parent / "elsewhere")),
+        lambda p: (p.mkdir(), (p.parent / "other").touch(), os.link(p.parent / "other", p / "config")),
     ],
-    ids=["a repository", "a gitfile", "a writable empty file", "a symlink"],
+    ids=[
+        "a repository",
+        "a gitfile",
+        "a writable empty file",
+        "a symlink",
+        "a HEAD",
+        "a hook",
+        "hooks a file",
+        "config a symlink",
+        "config a second name",
+    ],
 )
 def test_anything_else_at_work_git_refuses_the_install(tmp_path: Path, stub_owner: None, plant) -> None:
     stub = _work(tmp_path)
@@ -243,11 +287,14 @@ def test_anything_else_at_work_git_refuses_the_install(tmp_path: Path, stub_owne
 @pytest.mark.parametrize(
     "spoil",
     [
-        lambda p: p.rmdir(),
+        lambda p: (p.chmod(0o755), shutil.rmtree(p)),
         lambda p: p.chmod(0o755),
         lambda p: (p.chmod(0o755), (p / "HEAD").write_text("ref: x\n"), p.chmod(0o555)),
+        lambda p: (p.chmod(0o755), (p / "config").chmod(0o644), (p / "config").write_text("[core]\n")),
+        lambda p: (p / "hooks").chmod(0o755),
+        lambda p: (p.chmod(0o755), (p / "config.lock").chmod(0o644), (p / "config.lock").unlink()),
     ],
-    ids=["absent", "writable", "not empty"],
+    ids=["absent", "writable", "a HEAD", "config of content", "hooks writable", "an entry missing"],
 )
 def test_verify_wants_the_stub(tmp_path: Path, stub_owner: None, spoil) -> None:
     stub = _work(tmp_path)

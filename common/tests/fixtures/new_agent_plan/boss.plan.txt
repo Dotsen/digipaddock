@@ -27,7 +27,7 @@ actions, in order: the board grant is deferred (step 43); every ACL and channel 
  22. dir /srv/digipaddock-agents/boss/work: digi-boss:digi-boss 0750
  23. file /srv/digipaddock-agents/boss/work/CLAUDE.local.md: root:root 0644 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 bytes=0
  24. file /srv/digipaddock-agents/boss/work/CLAUDE.md: root:root 0644 sha256=7a699afed5a4457b5f70acddc8349ba3e6a3d546d0653ae1458b9f78177ad75e bytes=101
- 25. dir /srv/digipaddock-agents/boss/work/.git: root:root 0555, empty: the sandbox's denied path always exists (no repository for git)
+ 25. dir /srv/digipaddock-agents/boss/work/.git: root:root 0555, only empty hooks, config, config.lock, config.worktree: the sandbox's denied paths always exist (no repository for git)
  26. link /usr/local/bin/kd-boss-board: -> /opt/digipaddock/common/bin/kd-boss-board
  27. link /usr/local/bin/kd-data: -> /opt/digipaddock/common/bin/kd-data
  28. link /usr/local/bin/kd-host-read: -> /opt/digipaddock/common/bin/kd-host-read

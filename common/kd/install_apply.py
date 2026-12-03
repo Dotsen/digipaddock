@@ -39,7 +39,14 @@ from kd.install_plan import (
     _registry_path,
     build_plan,
 )
-from kd.policy import WORK_GIT, WORK_GIT_STUB_MODE, PolicyError, compile_policy
+from kd.policy import (
+    WORK_GIT,
+    WORK_GIT_ENTRY_MODE,
+    WORK_GIT_STUB,
+    WORK_GIT_STUB_MODE,
+    PolicyError,
+    compile_policy,
+)
 from kd.registry import RegistryError, load_registry, read_json_object
 
 # Root-owned record of the named ACLs actually granted per agent. revoke() reads it, so a
@@ -427,10 +434,24 @@ def _ensure_dir(path: str, user: str = "root", mode: int = 0o755) -> None:
 _STUB_OWNER = (0, 0)
 
 
+def _stub_entry(info: os.stat_result, kind: str, owner: tuple[int, int], mode: int | None) -> bool:
+    """An entry of the stub as lstat sees it: its kind, empty, ``owner``'s, and ``mode`` when one is given."""
+    if kind == "dir":
+        shape = stat.S_ISDIR(info.st_mode)
+    else:  # a single empty file: no second name elsewhere that the chmod would reach
+        shape = stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink == 1
+    return (
+        shape
+        and (info.st_uid, info.st_gid) == owner
+        and (mode is None or stat.S_IMODE(info.st_mode) == mode)
+    )
+
+
 def _git_stub(path: str) -> None:
-    """work/.git as root's empty directory nobody writes (kd.policy WORK_GIT). work/ is the agent's, so what stands
-    there is lstat-checked: a stale empty mount point of the sandbox goes, an empty directory is taken over, anything
-    else (content, a link, a gitfile) is refused — the agent is quiesced, nothing of it runs meanwhile."""
+    """work/.git as root's directory nobody writes, holding only the empty entries of kd.policy WORK_GIT_STUB.
+    work/ is the agent's, so what stands there is lstat-checked: a stale empty mount point of the sandbox goes, an
+    empty directory or one with root's stub entries is completed, anything else (content, a link, a gitfile, an entry
+    of the agent's) is refused — the agent is quiesced, nothing of it runs meanwhile."""
     target = _safe_path(path)  # refuses a link at the path itself too
     try:
         info = os.lstat(target)
@@ -441,23 +462,46 @@ def _git_stub(path: str) -> None:
         info = None
     if info is None:
         target.mkdir(mode=0o700)
-    elif not stat.S_ISDIR(info.st_mode) or any(target.iterdir()):
-        raise ApplyError(f"{path} must be absent or an empty directory: no repository at the top of work/")
+    elif not stat.S_ISDIR(info.st_mode):
+        raise ApplyError(f"{path} must be absent or a directory: no repository at the top of work/")
+    present = {}
+    for entry in os.listdir(target):
+        kind = WORK_GIT_STUB.get(entry)
+        entry_info = os.lstat(target / entry)
+        if kind is None or not _stub_entry(entry_info, kind, _STUB_OWNER, None):
+            raise ApplyError(f"{path} holds {entry!r}, not an empty entry of root's stub: no repository at work/")
+        if kind == "dir" and os.listdir(target / entry):
+            raise ApplyError(f"{path}/{entry} must be empty")
+        present[entry] = kind
+    os.chmod(target, 0o700, follow_symlinks=False)  # a test's own user writes the entries below as well
+    for entry, kind in WORK_GIT_STUB.items():
+        item = target / entry
+        if entry not in present:
+            if kind == "dir":
+                item.mkdir(mode=0o700)
+            else:
+                os.close(os.open(item, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        os.chown(item, *_STUB_OWNER, follow_symlinks=False)
+        os.chmod(item, WORK_GIT_ENTRY_MODE[kind], follow_symlinks=False)
     os.chown(target, *_STUB_OWNER, follow_symlinks=False)
     os.chmod(target, WORK_GIT_STUB_MODE, follow_symlinks=False)
 
 
 def _git_stub_matches(path: str) -> bool:
     try:
-        info = os.lstat(_safe_path(path))
-    except (FileNotFoundError, ApplyError):
+        target = _safe_path(path)
+        info = os.lstat(target)
+        if not _stub_entry(info, "dir", _STUB_OWNER, WORK_GIT_STUB_MODE) or set(os.listdir(target)) != set(
+            WORK_GIT_STUB
+        ):
+            return False
+        return all(
+            _stub_entry(os.lstat(target / entry), kind, _STUB_OWNER, WORK_GIT_ENTRY_MODE[kind])
+            and (kind != "dir" or not os.listdir(target / entry))
+            for entry, kind in WORK_GIT_STUB.items()
+        )
+    except (FileNotFoundError, NotADirectoryError, ApplyError):
         return False
-    return (
-        stat.S_ISDIR(info.st_mode)
-        and (info.st_uid, info.st_gid) == _STUB_OWNER
-        and stat.S_IMODE(info.st_mode) == WORK_GIT_STUB_MODE
-        and not any(Path(path).iterdir())
-    )
 
 
 def _atomic(path: str, content: bytes, mode: int, gid: int = 0) -> None:
@@ -1287,7 +1331,7 @@ trust.chmod(0o600)
             if info.st_uid != account.pw_uid or stat.S_IMODE(info.st_mode) != 0o750:
                 raise ApplyError(f"agent {sub}/ ownership or mode mismatch")
         if not _git_stub_matches(f"{self._folder(plan)}/work/{WORK_GIT}"):
-            raise ApplyError(f"work/{WORK_GIT} is not root's empty stub")
+            raise ApplyError(f"work/{WORK_GIT} is not root's stub")
         for action in plan.actions:
             if action.kind == "service-user":
                 service = pwd.getpwnam(action.target)

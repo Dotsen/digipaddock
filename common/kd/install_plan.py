@@ -59,6 +59,7 @@ from kd.manifest import (
 from kd.policy import (
     HOME_ROOT,
     WORK_GIT,
+    WORK_GIT_STUB,
     WORK_GIT_STUB_MODE,
     WORK_PLACEHOLDERS,
     PolicyError,
@@ -1208,7 +1209,8 @@ def _assemble(
     plan.add(
         "dir",
         f"{folder}/work/{WORK_GIT}",
-        f"root:root {WORK_GIT_STUB_MODE:04o}, empty: the sandbox's denied path always exists (no repository for git)",
+        f"root:root {WORK_GIT_STUB_MODE:04o}, only empty {', '.join(WORK_GIT_STUB)}: the sandbox's denied paths always"
+        " exist (no repository for git)",
     )
 
     for link, target, present in facts.links:

@@ -216,7 +216,10 @@ is off; root never runs the vendor's install script):
    `https://downloads.claude.ai/claude-code-releases/<version>/manifest.json`: `platforms.linux-x64.checksum` and
    `platforms.linux-arm64.checksum`.
 2. Put the version in `claude_code` and the two checksums in `claude_code_sha256_amd64` and
-   `claude_code_sha256_arm64`, in one commit; try the version with the model and effort probes first.
+   `claude_code_sha256_arm64`, in one commit; try the version with the model and effort probes first, and with one
+   sandboxed Bash command of an agent: the sandbox denies writing entries inside the root stub `work/.git`, and a
+   denied entry the stub lacks fails every command (`bwrap: Can't create file at …/work/.git/…`) — add it to
+   `WORK_GIT_STUB` in `common/kd/policy.py`.
 3. Release. Every role's `new_agent.sh --verify` now differs, so the release reinstalls each role once; the first
    reinstall downloads the build, checks its sha256 and only then swaps `/opt/digipaddock-claude/claude` in one rename.
    By hand, at once: `bash /opt/digipaddock/common/install/claude_setup.sh install` (or `bootstrap.sh base`).
