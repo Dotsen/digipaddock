@@ -6,6 +6,7 @@
     agent-typed-op file <dir> <name> <KD-N> set <text>    one file of /etc/sysctl.d or /etc/logrotate.d
     agent-typed-op file <dir> <name> <KD-N> remove
     agent-typed-op script off|on                    the target's switch that refuses script steps
+    agent-typed-op testenvs <text>                  the gate's list of test environments (test-envs.json)
     agent-typed-op reboot <KD-N>                    system.reboot: the snapshot, then systemctl reboot
 
 The exec gate runs it as a step of a plan the owner signed (``python3 -I /usr/local/libexec/agent-typed-op …``,
@@ -21,6 +22,11 @@ Here only the shape is checked again; what it does is narrow on purpose:
   is loaded at once (``sysctl -p <file>``); taking one away does not return the values it set — the step says so.
 - script: the file ``/etc/agent-exec-gate/script-off`` — while it exists the gate refuses every script step on this
   server, in both modes; ``on`` removes it. Turning it either way is an ordinary signed plan step.
+- testenvs: ``/etc/agent-exec-gate/test-envs.json`` — the list the stage formed from its catalog and the gate read by
+  its own rules; written beside it under a hidden name and renamed over it (root, 0644), a list with no entries
+  removes the file (as target_setup.sh --test-envs does). Prints its sha256 and the environments' names. The
+  directories a list opens to agent-ro (``read``) are ACLs only target_setup.sh sets: a list whose reads differ from
+  the installed one is refused — that change is a run of deploy_target.sh.
 - reboot: only as the critical action ``system.reboot`` the owner signs as an exact command (the policy calls this
   helper's reboot critical in a plan step); the routing rules, WireGuard, listeners, running services and containers
   go to ``/root/kd-<n>/before-reboot-<UTC>/``, then ``systemctl reboot``.
@@ -28,6 +34,8 @@ Here only the shape is checked again; what it does is narrow on purpose:
 Exit 0 and one line of what changed; exit 2 and the reason otherwise.
 Python 3.6+ and stdlib only: the targets include AlmaLinux 8 with the system Python 3.6."""
 
+import hashlib
+import json
 import os
 import re
 import stat
@@ -41,6 +49,8 @@ TASK = re.compile(
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\Z")
 DIRS = ("/etc/sysctl.d", "/etc/logrotate.d")
 SCRIPT_OFF = "/etc/agent-exec-gate/script-off"
+TEST_ENVS = "/etc/agent-exec-gate/test-envs.json"
+MAX_TEST_ENVS = 64 * 1024  # agent_exec_gate.MAX_TEST_ENVS
 COPIES = "/root"
 SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 MARK = " # kd:"
@@ -272,6 +282,88 @@ def script(argv, flag=None):
     return "script: включён"
 
 
+def _envs_of(text):
+    """The entries of a list's text; Refuse for text that is not a list of schema 1."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise Refuse("список тестовых окружений — не JSON")
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != 1
+        or not isinstance(data.get("envs"), dict)
+    ):
+        raise Refuse("список тестовых окружений — не список схемы 1")
+    return data["envs"]
+
+
+def _reads(envs):
+    """The absolute directories a list opens to agent-ro (agent_exec_gate.test_env_reads)."""
+    found = set()
+    for entry in envs.values():
+        if isinstance(entry, dict):
+            for read in entry.get("read", ()):
+                found.add("%s/%s" % (entry.get("dir"), read))
+    return found
+
+
+def testenvs(argv, path=None):
+    path = path or TEST_ENVS
+    if len(argv) != 1 or not argv[0].endswith("\n") or len(argv[0]) > MAX_TEST_ENVS:
+        raise Refuse("нужен текст списка тестовых окружений")
+    text = argv[0]
+    envs = _envs_of(text)
+    info = _regular_or_none(path)
+    old = set()
+    if info is not None:
+        with open(path, "rb") as handle:
+            raw = handle.read(MAX_TEST_ENVS + 1)
+        try:
+            old = _reads(_envs_of(raw.decode("utf-8")))
+        except (Refuse, UnicodeDecodeError):
+            old = None  # the gate ignores such a file: what its reads opened is unknown here
+    if old is None or _reads(envs) != old:
+        raise Refuse(
+            "каталоги чтения (read) в новом списке не те, что в установленном: "
+            "их открывает только deploy_target.sh"
+        )
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if not envs:
+        if info is not None:
+            os.unlink(path)
+        return "test-envs: окружений нет, файл %s убран (sha256 списка %s)" % (
+            path,
+            digest,
+        )
+    draft = os.path.join(os.path.dirname(path), ".test-envs.json.kd-new")
+    try:
+        fd = os.open(
+            draft,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o644,
+        )
+    except FileExistsError:
+        raise Refuse("%s уже лежит: чья-то незаконченная правка" % draft)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(draft, 0o644)
+        os.replace(draft, path)
+    except OSError:
+        try:
+            os.unlink(draft)
+        except OSError:
+            pass
+        raise
+    return "test-envs: %s записан, sha256 %s; окружения: %s" % (
+        path,
+        digest,
+        ", ".join(sorted(envs)),
+    )
+
+
 # system.reboot (a critical action): what the server looked like before it, then the reboot itself
 SNAPSHOT = (
     ("rule4.txt", ["ip", "-4", "rule", "show"]),
@@ -332,10 +424,16 @@ def reboot(argv, run=None, stamp=None):
 def main(argv, out=None, err=None):
     out = out or sys.stdout
     err = err or sys.stderr
-    verbs = {"cron": cron, "file": drop, "script": script, "reboot": reboot}
+    verbs = {
+        "cron": cron,
+        "file": drop,
+        "script": script,
+        "testenvs": testenvs,
+        "reboot": reboot,
+    }
     try:
         if not argv or argv[0] not in verbs:
-            raise Refuse("нужно cron, file, script или reboot")
+            raise Refuse("нужно cron, file, script, testenvs или reboot")
         line = verbs[argv[0]](list(argv[1:]))
     except Refuse as refusal:
         err.write("agent-typed-op: %s\n" % refusal)

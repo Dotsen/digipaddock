@@ -3,6 +3,8 @@
 
     agent-app-flag <file> <section> <key> <0|1>
     agent-app-flag --env <file> <key> <value>
+    agent-app-flag --remove <file> <section> <key>
+    agent-app-flag --remove --env <file> <key>
 
 The exec gate runs it as a step ``app.flag`` of a plan the owner signed: as the application's own account, in the
 application's directory (``runuser -u <user> -- env -C <dir> python3 -I <this file> …``). It is the whole of what
@@ -27,6 +29,11 @@ commented line is not the key. One such line is replaced, none — the line is a
 refusal. The old value is printed only for a plain word. Other values use the localized placeholder. The backup, the
 atomic write and the unchanged bytes are the ini form's.
 
+The remove form (KD-9542) deletes one key — any key, by the ini form's or the env form's rules of what its line is —
+with its line ending; every other byte stays. It prints ``removed`` or ``absent`` and never the value, which may be a
+secret; the stage always asks the owner to sign it. A key written twice, an indented key line, or a value that goes
+on past its line (an indented line under an ini key, an open quote in an env file) is a refusal.
+
 Exit 0 prints the prior and new flag values, using a placeholder for an absent value. Exit 2 reports a refusal.
 the reason otherwise.
 Python 3.6+ and stdlib only: the targets include AlmaLinux 8 with the system Python 3.6."""
@@ -43,6 +50,7 @@ KEY = re.compile(r"[a-z][a-z0-9_]{0,60}_enabled")
 ENV_FILE = re.compile(r"\.?[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 ENV_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,80}")
 ENV_VALUE = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+INI_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,80}")  # a key the remove form deletes
 ENV_OTHER = "другое"
 HEADER = re.compile(rb"\[([^\]\r\n]+)\][ \t]*(?:[#;].*)?$")
 MAX_BYTES = 1024 * 1024
@@ -59,14 +67,16 @@ def split_eol(line):
     return line, b""
 
 
-def rewrite(data, section, key, value):
-    """(new bytes, the old value or None). Raises Refuse."""
-    lines = data.splitlines(True)
-    wanted = section.encode("ascii")
-    # as configparser reads a key: its name in any case, "=" or ":" after it
-    line_of_key = re.compile(
+def ini_key_line(key):
+    """A line of the key as configparser reads one: its name in any case, "=" or ":" after it."""
+    return re.compile(
         rb"([ \t]*)" + re.escape(key.encode("ascii")) + rb"[ \t]*[=:](.*)$", re.I
     )
+
+
+def section_bounds(lines, section):
+    """(the header's line, the line after the section's last). Raises Refuse."""
+    wanted = section.encode("ascii")
     start = None
     end = len(lines)
     for i, line in enumerate(lines):
@@ -81,6 +91,14 @@ def rewrite(data, section, key, value):
             start = i
     if start is None:
         raise Refuse("в файле нет секции [%s]" % section)
+    return start, end
+
+
+def rewrite(data, section, key, value):
+    """(new bytes, the old value or None). Raises Refuse."""
+    lines = data.splitlines(True)
+    line_of_key = ini_key_line(key)
+    start, end = section_bounds(lines, section)
     found = []
     last = start  # the section's last non-empty line: a new key goes right after it
     for i in range(start + 1, end):
@@ -146,6 +164,63 @@ def rewrite_env(data, key, value):
     return b"".join(lines), None
 
 
+def remove_ini(data, section, key):
+    """(new bytes, whether the key was there). Raises Refuse."""
+    lines = data.splitlines(True)
+    line_of_key = ini_key_line(key)
+    start, end = section_bounds(lines, section)
+    found = []
+    for i in range(start + 1, end):
+        match = line_of_key.match(split_eol(lines[i])[0])
+        if match and match.group(1):
+            raise Refuse(
+                "строка ключа %s в секции [%s] написана с отступом: не берусь судить, ключ это или "
+                "продолжение значения" % (key, section)
+            )
+        if match:
+            found.append(i)
+    if len(found) > 1:
+        raise Refuse("ключ %s задан в секции [%s] дважды" % (key, section))
+    if not found:
+        return data, False
+    i = found[0]
+    after = split_eol(lines[i + 1])[0] if i + 1 < end else b""
+    if after.strip() and after[:1] in (b" ", b"\t"):
+        # configparser reads the indented line as the rest of the value: removing one line would hand it to the key
+        # above
+        raise Refuse(
+            "значение ключа %s в секции [%s] продолжается на следующих строках: не берусь"
+            % (key, section)
+        )
+    del lines[i]
+    return b"".join(lines), True
+
+
+def remove_env(data, key):
+    """(new bytes, whether the key was there) for an env file. Raises Refuse."""
+    lines = data.splitlines(True)
+    line_of_key = re.compile(
+        rb"[ \t]*(?:export[ \t]+)?" + re.escape(key.encode("ascii")) + rb"[ \t]*=(.*)$"
+    )
+    found = []
+    for i, line in enumerate(lines):
+        match = line_of_key.match(split_eol(line)[0])
+        if match:
+            found.append((i, match.group(1).strip()))
+    if len(found) > 1:
+        raise Refuse("ключ %s задан в файле дважды" % key)
+    if not found:
+        return data, False
+    i, value = found[0]
+    if value[:1] in (b'"', b"'") and value.count(value[:1]) < 2:
+        raise Refuse(
+            "значение ключа %s в кавычках продолжается на следующих строках: не берусь"
+            % key
+        )
+    del lines[i]
+    return b"".join(lines), True
+
+
 def write_new(path, data, mode):
     flags = (
         os.O_WRONLY
@@ -167,7 +242,36 @@ def write_new(path, data, mode):
 
 
 def change(argv, cwd, today):
-    if argv[:1] == ["--env"]:
+    removing = argv[:1] == ["--remove"]
+    if removing:
+        argv = argv[1:]
+    if removing and argv[:1] == ["--env"]:
+        if len(argv) != 3:
+            raise Refuse("нужны --remove --env, файл и ключ")
+        name, key = argv[1:]
+        if not ENV_FILE.fullmatch(name) or ".." in name:
+            raise Refuse("файл — одно имя в каталоге приложения, не путь")
+        if not ENV_KEY.fullmatch(key):
+            raise Refuse("ключ — латинские буквы, цифры, «_» и «.», с буквы")
+        label = "%s %s" % (name, key)
+
+        def edit(data):
+            return remove_env(data, key)
+    elif removing:
+        if len(argv) != 3:
+            raise Refuse("нужны --remove, файл, секция и ключ")
+        name, section, key = argv
+        if not FILE.fullmatch(name) or ".." in name:
+            raise Refuse("файл — одно имя в каталоге приложения, не путь")
+        if not SECTION.fullmatch(section):
+            raise Refuse("имя секции — строчные латинские буквы, цифры и «_»")
+        if not INI_KEY.fullmatch(key):
+            raise Refuse("ключ — латинские буквы, цифры, «_», «.» и «-», с буквы")
+        label = "[%s] %s" % (section, key)
+
+        def edit(data):
+            return remove_ini(data, section, key)
+    elif argv[:1] == ["--env"]:
         if len(argv) != 4:
             raise Refuse("нужны --env, файл, ключ и значение")
         name, key, value = argv[1:]
@@ -215,6 +319,8 @@ def change(argv, cwd, today):
     except OSError as error:
         raise Refuse("%s не читается: %s" % (name, error.strerror))
     new, old = edit(data)
+    if removing and not old:
+        return "%s: absent" % label
     shown = "нет" if old is None else old
     if new == data:
         return "%s: %s -> %s, без изменений" % (label, shown, value)
@@ -240,6 +346,8 @@ def change(argv, cwd, today):
         except OSError:
             pass
         raise Refuse("%s не записан: %s" % (name, error.strerror))
+    if removing:
+        return "%s: removed" % label
     return "%s: %s -> %s" % (label, shown, value)
 
 

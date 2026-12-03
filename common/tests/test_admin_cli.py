@@ -271,3 +271,22 @@ def test_propose_of_a_test_zone_plan_says_it_is_approved_by_the_rule(tmp_path):
             "steps now with kd-admin-run --task KD-123 --op <n>") in out
     assert "the owner decides" not in out
     assert env.board.as_user("root").call({"op": "decision.list", "state": "open"})["decisions"] == []
+
+
+def test_propose_of_a_key_removal_in_a_test_environment_goes_to_the_owner(tmp_path):
+    """KD-9542: a removed key's value may be a secret — the rule of the test zone never approves it."""
+    from admin_samples import ZONE_CATALOG, explain, zone_proposal
+
+    remove = explain({"server": "node-c", "verb": "app.flag", "app": "shop-test", "key": "encryption.key",
+                      "action": "remove"}, what="Удалить старый ключ")
+    (tmp_path / "proposals").mkdir()
+    (tmp_path / "grants").mkdir()
+    (tmp_path / "plan.json").write_text(json.dumps(zone_proposal(operations=[remove])), encoding="utf-8")
+    env = AdminEnv(tmp_path, ONE_SERVER, user="digi-cabinet", catalog=ZONE_CATALOG)
+    code, out, err = run_propose(env, ["--task", "KD-123", "--file", str(env / "plan.json")],
+                                 catalog_data=ZONE_CATALOG)
+    assert code == 0, err
+    assert "test-environment rule" not in out
+    assert admin_grant.Store(str(env / "grants"), None).load("KD-123") is None
+    (decision,) = env.board.as_user("root").call({"op": "decision.list", "state": "open"})["decisions"]
+    assert decision["type"] == "admin_plan"

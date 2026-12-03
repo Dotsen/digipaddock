@@ -7,7 +7,8 @@
     "service.reload",
     "package.install",
     "package.upgrade",
-    "gate.script"
+    "gate.script",
+    "gate.testenvs"
   ],
   "servers": {
     "example-stage": {

@@ -392,3 +392,89 @@ def test_the_ini_form_does_not_take_a_dot_file(tmp_path):
     env(tmp_path, INI)
     rc, _, err = run(tmp_path, ".env", "partner", "api_enabled", "0")
     assert rc == 2 and "не путь" in err
+
+
+# --- the remove form — agent-app-flag --remove … (KD-9542) -------------------------------------------------------
+def test_remove_takes_an_ini_key_of_its_section_and_no_other_byte(tmp_path):
+    path = ini(tmp_path)
+    rc, out, err = run(tmp_path, "--remove", "config.ini", "partner", "webhook_url")
+    assert (rc, err) == (0, "")
+    assert out == "[partner] webhook_url: removed\n"
+    assert "hooks.example.test" not in out  # the value is never printed
+    assert path.read_bytes() == INI.replace(b"webhook_url = https://hooks.example.test/in\n", b"")
+    assert (tmp_path / "config.ini.bak-2026-11-16").read_bytes() == INI
+    assert not (tmp_path / "config.ini.new").exists()
+
+
+def test_remove_an_env_key_keeps_every_other_byte_and_crlf(tmp_path):
+    content = ENV.replace(b"\n", b"\r\n")
+    path = env(tmp_path, content)
+    rc, out, err = run(tmp_path, "--remove", "--env", ".env", "encryption.key")
+    assert (rc, err) == (0, "")
+    assert out == ".env encryption.key: removed\n"
+    assert "0123456789abcdef" not in out
+    assert path.read_bytes() == content.replace(b"encryption.key = hex2bin:0123456789abcdef\r\n", b"")
+    assert (tmp_path / ".env.bak-2026-11-16").read_bytes() == content
+
+
+@pytest.mark.parametrize("argv", [["--remove", "config.ini", "db", "webhook_url"],
+                                  ["--remove", "config.ini", "partner", "clients_enabled"]])
+def test_remove_an_absent_ini_key_writes_nothing(tmp_path, argv):
+    path = ini(tmp_path)  # webhook_url is a key of another section; a commented line is no key
+    rc, out, _ = run(tmp_path, *argv)
+    assert rc == 0 and out == "[%s] %s: absent\n" % (argv[2], argv[3])
+    assert path.read_bytes() == INI
+    assert not (tmp_path / "config.ini.bak-2026-11-16").exists()
+
+
+def test_remove_an_absent_env_key_writes_nothing(tmp_path):
+    path = env(tmp_path)
+    rc, out, _ = run(tmp_path, "--remove", "--env", ".env", "appmode.mode")
+    assert rc == 0 and out == ".env appmode.mode: absent\n"
+    assert path.read_bytes() == ENV
+    assert not (tmp_path / ".env.bak-2026-11-16").exists()
+
+
+@pytest.mark.parametrize("content, why", [
+    (INI.replace(b"api_enabled = 1\n", b"api_enabled = 1\napi_enabled = 0\n"), "дважды"),
+    (INI.replace(b"api_enabled = 1\n", b"api_enabled = 1\n  second line\n"), "продолжается"),
+    (INI.replace(b"api_enabled = 1\n", b"  api_enabled = 1\n"), "отступом"),
+])
+def test_remove_refuses_an_ini_key_it_cannot_take_whole(tmp_path, content, why):
+    path = ini(tmp_path, content)
+    rc, _, err = run(tmp_path, "--remove", "config.ini", "partner", "api_enabled")
+    assert rc == 2 and why in err
+    assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize("content, why", [
+    (b"A = 1\nA = 2\n", "дважды"),
+    (b'A = "first\nsecond"\n', "кавычках"),
+])
+def test_remove_refuses_an_env_key_it_cannot_take_whole(tmp_path, content, why):
+    path = env(tmp_path, content)
+    rc, _, err = run(tmp_path, "--remove", "--env", ".env", "A")
+    assert rc == 2 and why in err
+    assert path.read_bytes() == content
+
+
+def test_remove_takes_a_quoted_env_value_with_a_comment(tmp_path):
+    path = env(tmp_path, b'A = "x y" # note\nB = 2\n')
+    assert run(tmp_path, "--remove", "--env", ".env", "A")[:2] == (0, ".env A: removed\n")
+    assert path.read_bytes() == b"B = 2\n"
+
+
+@pytest.mark.parametrize("argv, why", [
+    (["--remove", "../config.ini", "db", "host"], "не путь"),
+    (["--remove", "config.ini", "Db", "host"], "секции"),
+    (["--remove", "config.ini", "db", "9host"], "ключ"),
+    (["--remove", "config.ini", "db"], "нужны"),
+    (["--remove", "config.ini", "db", "host", "x"], "нужны"),
+    (["--remove", "--env", "sub/.env", "A"], "не путь"),
+    (["--remove", "--env", ".env", "A", "1"], "нужны"),
+])
+def test_remove_refuses_a_path_an_odd_name_and_extra_words(tmp_path, argv, why):
+    path = ini(tmp_path)
+    rc, _, err = run(tmp_path, *argv)
+    assert rc == 2 and why in err
+    assert path.read_bytes() == INI

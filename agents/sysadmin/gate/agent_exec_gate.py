@@ -342,6 +342,7 @@ APP_SWITCH = re.compile(r"[a-z][a-z0-9_]{0,60}_enabled\Z")
 APP_ENV_FILE = re.compile(r"\.?[A-Za-z0-9_][A-Za-z0-9._-]*\Z")  # one name, a leading dot allowed (.env)
 APP_ENV_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,80}\Z")
 APP_ENV_VALUE = re.compile(r"[A-Za-z0-9_.-]{1,40}\Z")
+APP_INI_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,80}\Z")  # a key app.flag removes (kd.admin_operations)
 
 
 def account_uid(name: str) -> Optional[int]:
@@ -371,7 +372,11 @@ def app_argv(verb: str, argv: Any) -> List[str]:
         # a switch of an env file — the helper's --env form, a key and one plain word
         env = (argv[10] == "--env" and APP_ENV_FILE.match(argv[11]) and APP_ENV_KEY.match(argv[12])
                and APP_ENV_VALUE.match(argv[13]))
-        if not (ini or env):
+        # a key removed (KD-9542): an ini key by its section, or a key of an env file; never a value
+        remove = argv[10] == "--remove" and (
+            (APP_FILE.match(argv[11]) and APP_SECTION.match(argv[12]) and APP_INI_KEY.match(argv[13]))
+            or (argv[11] == "--env" and APP_ENV_FILE.match(argv[12]) and APP_ENV_KEY.match(argv[13])))
+        if not (ini or env or remove):
             raise Deny(APP_DENY)
     else:
         for word in argv[7:9]:  # the interpreter and the tool
@@ -381,13 +386,20 @@ def app_argv(verb: str, argv: Any) -> List[str]:
 
 
 def typed_argv(verb: str, op: Dict[str, Any]) -> List[str]:
-    """The helper's words for a cron.line, file.drop or gate.script step (kd.admin_operations.remote_argv), after
+    """The helper's words for a cron.line, file.drop, gate.script or gate.testenvs step
+    (kd.admin_operations.remote_argv), after
     this server's own policy has read the content: what the stage let through is read again here."""
     helper = ["python3", "-I", TYPED_HELPER]
     if verb == "gate.script":
         if op.get("value") not in ("on", "off"):
             raise Deny("переключатель скриптов — on или off")
         return helper + ["script", op["value"]]
+    if verb == "gate.testenvs":
+        # the list the owner signed, read by this gate's own rules before it may land (a list is whole or nothing),
+        # in the form deploy_target.sh installs (--test-envs): the same bytes, the same sha256
+        envs = op.get("envs")
+        validate_test_envs(envs)
+        return helper + ["testenvs", test_envs_text(envs)]
     mark, action = op.get("mark"), op.get("action")
     if not isinstance(mark, str) or not TASK_ID.fullmatch(mark) or action not in ("set", "remove"):
         raise Deny("в шаге нет метки карточки или действия set|remove")
@@ -424,7 +436,7 @@ def expected_argv(op: Dict[str, Any], tool: str) -> List[str]:
         if not isinstance(unit, str) or not unit:
             raise Deny("в шаге не указан юнит")
         return ["systemctl", verb.split(".")[1], unit]
-    if verb in ("cron.line", "file.drop", "gate.script"):
+    if verb in ("cron.line", "file.drop", "gate.script", "gate.testenvs"):
         return typed_argv(verb, op)
     if verb in ("app.tool", "app.flag"):
         # the stage resolves an app step from its catalog and puts the argv into the plan the owner signs;
@@ -472,7 +484,10 @@ TEST_ENVS_JSON = "/etc/agent-exec-gate/test-envs.json"
 TEST_ENVS_OWNER = 0
 MAX_TEST_ENVS = 64 * 1024
 ENV_NAME = re.compile(r"[a-z][a-z0-9-]{0,40}\Z")
-ENV_KEYS = frozenset(("user", "dir", "python", "tools", "php", "spark", "flags", "reload", "read"))
+ENV_KEYS = frozenset(("user", "dir", "python", "tools", "php", "spark", "flags", "reload", "read", "probes"))
+# an entry's probe template and the probes it covers (kd.admin_operations.PROBES, PROBE_NAME)
+ENV_PROBES = re.compile(r"((?:[A-Za-z0-9_][A-Za-z0-9._-]*/)*)probe_\*\.py\Z")
+PROBE_NAME = re.compile(r"probe_[a-z0-9_]+\.py\Z")
 ENV_PHP = re.compile(r"php(?:[0-9]\.[0-9])?\Z")
 ENV_SPARK = re.compile(r"[a-z][a-z0-9:_-]{0,60}\Z")
 ENV_UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._-]{0,120}\.service\Z")
@@ -527,6 +542,8 @@ def _test_entry(name: Any, entry: Any) -> Dict[str, Any]:
         raise Deny(ENV_BAD)
     if "read" in entry and not (_words(entry["read"], ENV_READ) and len(entry["read"]) <= MAX_ENV_READS):
         raise Deny(ENV_BAD)
+    if "probes" in entry and not (pythons and isinstance(entry["probes"], str) and ENV_PROBES.match(entry["probes"])):
+        raise Deny(ENV_BAD)
     return entry
 
 
@@ -542,6 +559,12 @@ def validate_test_envs(data: Any) -> Dict[str, Dict[str, Any]]:
             or isinstance(data["schema_version"], bool) or not isinstance(data["envs"], dict):
         raise Deny(ENV_BAD)
     return {name: _test_entry(name, entry) for name, entry in data["envs"].items()}
+
+
+def test_envs_text(data: Any) -> str:
+    """A list as the file's text (kd.admin_operations.test_envs_text, mirrored): what --test-envs prints for
+    deploy_target.sh and what a gate.testenvs step writes."""
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
 
 
 def load_test_envs(path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
@@ -600,8 +623,17 @@ def test_env(op: Any, envs: Dict[str, Dict[str, Any]]) -> Optional[str]:
     return None
 
 
+def _is_probe(tool: str, template: Any) -> bool:
+    """A probe the entry's template covers: ``<dir>/probe_<a-z0-9_>.py`` of exactly that directory."""
+    found = ENV_PROBES.match(template) if isinstance(template, str) else None
+    if found is None or not tool.startswith(found.group(1)):
+        return False
+    return bool(PROBE_NAME.match(tool[len(found.group(1)):]))
+
+
 def _fits_tool(rest: List[str], entry: Dict[str, Any]) -> bool:
-    if "python" in entry and len(rest) >= 2 and rest[0] == entry["python"] and rest[1] in entry["tools"]:
+    if "python" in entry and len(rest) >= 2 and rest[0] == entry["python"] and (
+            rest[1] in entry["tools"] or _is_probe(rest[1], entry.get("probes"))):
         return all(ENV_ARG.match(word) for word in rest[2:])
     if "php" in entry and len(rest) >= 3 and rest[:2] == [entry["php"], "spark"] and rest[2] in entry["spark"]:
         return all(ENV_ARG.match(word) for word in rest[3:])
@@ -635,6 +667,8 @@ def server_test_envs(catalog: Any, alias: str) -> Dict[str, Any]:
             if interpreter in entry or tools in entry:
                 env[interpreter] = entry.get(interpreter)
                 env[tools] = sorted(entry[tools]) if _strings(entry.get(tools)) else entry.get(tools)
+        if "probes" in entry:
+            env["probes"] = entry["probes"]
         flags = entry.get("flags")
         if isinstance(flags, dict) and "keys" in flags:
             keys = flags["keys"]
@@ -1207,7 +1241,7 @@ def main(argv=None, environ=None, stdin=None, out=None, err=None, now: Callable[
         except Deny as exc:
             _write(err, "agent-exec-gate: %s\n" % exc)
             return 2
-        _write(out, json.dumps(data, ensure_ascii=False, sort_keys=True, indent=1) + "\n")
+        _write(out, test_envs_text(data))
         return 0
     if argv:
         _write(err, "usage: agent-exec-gate [--check|--check-signers [<file>]|--test-envs <alias>|--check-test-envs <file>"

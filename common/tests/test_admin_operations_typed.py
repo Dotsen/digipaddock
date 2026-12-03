@@ -1,6 +1,9 @@
-"""the typed steps cron.line, file.drop and gate.script on the stage side."""
+"""the typed steps cron.line, file.drop, gate.script and gate.testenvs on the stage side."""
 
 import copy
+import hashlib
+import io
+import json
 import sys
 from pathlib import Path
 
@@ -10,7 +13,9 @@ from kd import admin_operations as ops
 from kd import exec_policy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # admin_samples
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents" / "sysadmin"))  # gate
 from admin_samples import CATALOG, ENABLED, INVENTORY, explain, proposal  # noqa: E402
+from gate import agent_exec_gate as gate  # noqa: E402
 
 HELPER = ["python3", "-I", "/usr/local/libexec/agent-typed-op"]
 
@@ -309,6 +314,72 @@ def test_the_stage_denylist_reads_a_cron_lines_command():
             critical=lambda c: None,
         )
     assert seen == ["rsync -a /tmp/x/ /var/www/app/"]
+
+
+# --- gate.testenvs (KD-9542): the server's list of test environments, delivered by a signed step ------------------
+ZONE = {
+    "app-test": {"server": "node-c", "user": "www-data", "dir": "/var/www/app.example.test",
+                 "python": "./venv/bin/python", "tools": ["tools/a.py"], "probes": "tools/probe_*.py",
+                 "test": True, "read": ["logs"]},
+    "app-live": {"server": "node-c", "user": "www-data", "dir": "/var/www/live.example.test",
+                 "python": "./venv/bin/python", "tools": ["tools/a.py"]},
+}
+
+
+def zone_catalog(apps=ZONE):
+    data = copy.deepcopy(CATALOG)
+    data["verbs"] += ["cron.line", "file.drop", "gate.script", "gate.testenvs", "app.tool"]
+    data["apps"] = copy.deepcopy(apps)
+    return ops.Catalog.from_dict(data)
+
+
+TESTENVS = {"server": "node-c", "verb": "gate.testenvs"}
+
+
+def test_gate_testenvs_carries_the_catalogs_list_of_its_server():
+    c = zone_catalog()
+    op = step(TESTENVS, c)
+    envs = ops.test_envs(c, "node-c")
+    assert list(envs["envs"]) == ["app-test"]
+    text = ops.test_envs_text(envs)
+    assert ops.remote_argv(op, c) == HELPER + ["testenvs", text]
+    stored = op.as_dict()
+    assert stored["envs"] == envs and step(stored, c) == op  # the signed form reads back as itself
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    assert ops.mechanics(op) == f"node-c: список тестовых окружений сервера — app-test (sha256 {sha})"
+
+
+def test_gate_testenvs_text_is_what_the_owners_machine_installs():
+    """deploy_target.sh installs the output of agent-exec-gate --test-envs: the same bytes, the same sha256."""
+    c = zone_catalog()
+    catalog_json = json.dumps({**copy.deepcopy(CATALOG), "apps": ZONE}).encode("utf-8")
+    out = io.BytesIO()
+    assert gate.main(["--test-envs", "node-c"], environ={}, stdin=io.BytesIO(catalog_json), out=out,
+                     err=io.BytesIO()) == 0
+    assert out.getvalue().decode("utf-8") == ops.test_envs_text(ops.test_envs(c, "node-c"))
+
+
+def test_gate_testenvs_of_a_server_without_test_environments_is_an_empty_list():
+    op = step({"server": "node-g", "verb": "gate.testenvs"}, zone_catalog())
+    assert op.as_dict()["envs"] == {"schema_version": 1, "envs": {}} and "пусто" in ops.mechanics(op)
+
+
+def test_a_stored_list_that_no_longer_matches_the_catalog_is_refused():
+    stored = step(TESTENVS, zone_catalog()).as_dict()
+    changed = copy.deepcopy(ZONE)
+    changed["app-test"]["tools"] = ["tools/a.py", "tools/b.py"]
+    with pytest.raises(ops.ProposalError, match="changed since this plan was written"):
+        step(stored, zone_catalog(changed))
+    with pytest.raises(ops.ProposalError, match="unexpected keys"):
+        step(dict(TESTENVS, value="on"), zone_catalog())
+
+
+def test_gate_testenvs_is_never_of_the_test_zone_and_runs_on_the_factorys_own_host():
+    c = zone_catalog()
+    plan = ops.validate_proposal(proposal(operations=[explain(TESTENVS)]), c, INVENTORY, ENABLED,
+                                 card_servers=("node-c",), home="node-c", critical=lambda command: None)
+    assert ops.test_zone(plan, c) == ()
+    assert exec_policy.protect(ops.remote_command(plan.operations[0], c)) is None
 
 
 def test_the_formed_commands_pass_rule_1():

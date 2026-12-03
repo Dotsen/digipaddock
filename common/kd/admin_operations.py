@@ -39,7 +39,7 @@ CATALOG_PATH = Path(__file__).resolve().parents[2] / "agents" / "sysadmin" / "op
 INVENTORY_PATH = CATALOG_PATH.with_name("inventory.json")  # the sysadmin's inventory, same format as ssh-ro reads
 ENABLED_PATH = Path("/etc/digipaddock/servers.enabled")  # servers with the gate (deploy_target.sh)
 VERBS = ("package.refresh", "service.restart", "service.start", "service.reload", "package.install", "script",
-         "app.tool", "app.flag", "package.upgrade", "cron.line", "file.drop", "gate.script")
+         "app.tool", "app.flag", "package.upgrade", "cron.line", "file.drop", "gate.script", "gate.testenvs")
 LEGACY_VERBS = ("shell",)  # listed by catalogs written before the change; dropped when the catalog loads
 PACKAGE_TOOLS = ("apt", "dnf")
 MAX_OPERATIONS = 30
@@ -75,6 +75,10 @@ APP_DIR = re.compile(rf"(?:/{_SEGMENT})+")
 # of the tree; the tree lives under the roots applications live in and is never the platform's own.
 APP_PYTHON = re.compile(rf"python3(?:\.[0-9]{{1,2}})?|\./{_SEGMENT}(?:/{_SEGMENT})*|{_SEGMENT}(?:/{_SEGMENT})+")
 APP_TOOL = re.compile(rf"(?:\./)?{_SEGMENT}(?:/{_SEGMENT})*\.py")
+# an entry's probe template (``tools/probe_*.py``): any script of that one directory named probe_<a-z0-9_>.py is a
+# tool of the entry, without a catalog change per probe (KD-9542)
+PROBES = re.compile(rf"((?:{_SEGMENT}/)*)probe_\*\.py")
+PROBE_NAME = re.compile(r"probe_[a-z0-9_]+\.py")
 APP_ROOTS = ("/var/www/", "/opt/", "/srv/")
 # a test environment's directories the agents read whole (its journals), relative to its tree; the
 # server's installer opens them to the read-only gate's account, whatever the application's own file modes
@@ -85,6 +89,8 @@ APP_FILE = re.compile(_SEGMENT)
 APP_SECTION = re.compile(r"[a-z][a-z0-9_]{0,40}")
 APP_ARG = re.compile(r"[A-Za-z0-9_.:=@/,+-]{1,200}")  # one word of a tool's command line, nothing a shell reads
 APP_SWITCH = re.compile(r"[a-z][a-z0-9_]{0,60}_enabled")
+# a key app.flag removes (KD-9542): any key of the entry's file, never its value — the step always needs the owner
+APP_INI_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,80}")
 # a PHP application — the system's php by its bare name and the tree's own ``spark`` with the commands the
 # entry lists; and an env file (``.env``) whose switches are the entry's keys, each with the values it may take:
 # plain words, so a step can write no address, token or password.
@@ -97,9 +103,11 @@ APP_ENV_VALUE = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 MAX_ENV_KEYS, MAX_ENV_VALUES = 40, 20
 MAX_ARGS = 40
 UPGRADE_UNIT = ["systemd-run", "--unit=kd-package-upgrade", "--collect"]  # package.upgrade runs there
-# agents/sysadmin/gate/agent_typed_op.py on the target — cron.line, file.drop and gate.script run it
+# agents/sysadmin/gate/agent_typed_op.py on the target — cron.line, file.drop, gate.script and gate.testenvs run it
 TYPED_HELPER = "/usr/local/libexec/agent-typed-op"
-TYPED_VERBS = ("cron.line", "file.drop", "gate.script")
+TYPED_VERBS = ("cron.line", "file.drop", "gate.script", "gate.testenvs")
+ENVS_CHANGED = "{server}: the catalog's test environments of this server changed since this plan was written; " \
+    "propose the plan again"
 ACTIONS = ("set", "remove")
 # agents/sysadmin/gate/agent_app_flag.py on the target; outside /usr/local/bin/agent-*, which the exec policy
 # refuses a plan step even to name (rule 1)
@@ -130,10 +138,12 @@ _KEYS = {
     "script": frozenset({"server", "verb", "script"}) | EXPLAINED,
     # ``argv`` is the resolved command a normalized plan carries: the owner signs it, the target checks it
     "app.tool": frozenset({"server", "verb", "app", "tool", "args", "argv"}) | EXPLAINED,
-    "app.flag": frozenset({"server", "verb", "app", "section", "key", "value", "argv"}) | EXPLAINED,
+    "app.flag": frozenset({"server", "verb", "app", "section", "key", "value", "action", "argv"}) | EXPLAINED,
     "cron.line": frozenset({"server", "verb", "mark", "action", "line"}) | EXPLAINED,
     "file.drop": frozenset({"server", "verb", "dir", "name", "mark", "action", "text"}) | EXPLAINED,
     "gate.script": frozenset({"server", "verb", "value"}) | EXPLAINED,
+    # ``envs`` is the list the stage formed from its catalog: the owner signs it, the target writes exactly it
+    "gate.testenvs": frozenset({"server", "verb", "envs"}) | EXPLAINED,
 }
 _PROPOSAL_KEYS = frozenset({"schema_version", "task_id", "intent", "basis", "operations"})
 
@@ -171,7 +181,8 @@ class AppEntry:
     ``…_enabled`` keys of an ini file's sections or the listed keys of an env file with the values each may take.
     ``test`` marks a test environment: its steps — and a reload of the units ``reload`` lists — run without the
     owner's signature on a plan (the test zone); never on the production server. ``read`` names the test
-    environment's directories the agents read whole, past the application's own file modes."""
+    environment's directories the agents read whole, past the application's own file modes. ``probes`` — the
+    template ``<dir>/probe_*.py``: every ``probe_<a-z0-9_>.py`` of that directory is a tool too."""
     server: str
     user: str
     dir: str
@@ -186,17 +197,28 @@ class AppEntry:
     test: bool = False
     reload: FrozenSet[str] = frozenset()
     read: FrozenSet[str] = frozenset()
+    probes: str = ""
 
     def flag_values(self, key: str) -> Optional[FrozenSet[str]]:
         """The values an env switch may take; None for a key the entry does not list."""
         return dict(self.flag_keys).get(key)
 
+    def is_tool(self, tool: str) -> bool:
+        """A tool the entry lists, or a probe its template covers: ``<dir>/probe_<a-z0-9_>.py``, nothing deeper."""
+        if tool in self.tools:
+            return True
+        template = PROBES.fullmatch(self.probes) if self.probes else None
+        if template is None or not tool.startswith(template.group(1)):
+            return False
+        return bool(PROBE_NAME.fullmatch(tool[len(template.group(1)):]))
+
     @classmethod
     def from_dict(cls, name: str, entry: object, servers: Dict[str, "ServerEntry"]) -> "AppEntry":
         if not isinstance(entry, dict) or not {"server", "user", "dir"} <= set(entry) or not set(entry) <= {
-                "server", "user", "dir", "python", "tools", "php", "spark", "flags", "test", "reload", "read"}:
+                "server", "user", "dir", "python", "tools", "php", "spark", "flags", "test", "reload", "read",
+                "probes"}:
             raise CatalogError(f"app {name}: keys must be server, user, dir, python and tools, or php and spark, "
-                               "and optional flags, test, reload, read")
+                               "and optional flags, test, reload, read, probes")
         server, user, where = (entry[k] for k in ("server", "user", "dir"))
         if server not in set(servers):
             raise CatalogError(f"app {name}: server {server!r} is not a server of the catalog")
@@ -244,8 +266,13 @@ class AppEntry:
             if not _names(spark, APP_SPARK):
                 raise CatalogError(f"app {name}: spark must be a list of the tree's spark commands (migrate, "
                                    "key:generate)")
+        probes = entry.get("probes", "")
+        if "probes" in entry and (not pythons or not isinstance(probes, str) or not PROBES.fullmatch(probes)):
+            raise CatalogError(f"app {name}: probes is the template <dir>/probe_*.py of a python entry "
+                               "(tools/probe_*.py)")
         base = dict(server=server, user=user, dir=where, python=python, tools=frozenset(tools), php=php,
-                    spark=frozenset(spark), test=test, reload=frozenset(reload), read=frozenset(read))
+                    spark=frozenset(spark), test=test, reload=frozenset(reload), read=frozenset(read),
+                    probes=probes)
         flags = entry.get("flags")
         if flags is None:
             return cls(**base)
@@ -343,6 +370,7 @@ class Operation:
     folder: str = ""  # file.drop: its directory (the plan's key is "dir")
     name: str = ""
     text: str = ""
+    envs: str = ""  # gate.testenvs: the exact text of the server's test-envs.json (test_envs_text)
     what: str = ""
     effect: str = ""
     risk_level: str = ""
@@ -363,6 +391,9 @@ class Operation:
             data.update(app=self.app, section=self.section, key=self.key, value=self.value, argv=list(self.argv))
             if not self.section:  # an env switch: the plan names no section
                 del data["section"]
+            if self.action == "remove":  # a removed key has no value; a set step keeps its old form
+                del data["value"]
+                data["action"] = "remove"
         if self.verb == "cron.line":
             data.update(mark=self.mark, action=self.action)
             if self.action == "set":
@@ -373,6 +404,8 @@ class Operation:
                 data["text"] = self.text
         if self.verb == "gate.script":
             data["value"] = self.value
+        if self.verb == "gate.testenvs":
+            data["envs"] = json.loads(self.envs)
         data.update(what=self.what, effect=self.effect, risk={"level": self.risk_level, "why": self.risk_why},
                     rollback=self.rollback)
         return data
@@ -424,6 +457,8 @@ def test_env_of(op: "Operation", catalog: Catalog) -> Optional[str]:
     """The test environment a step belongs to, or None: an app step of an entry marked test, or a reload
     of a unit some test entry of that server lists. Read from the catalog of this moment — a mark taken off since
     the plan was written takes the step out of the zone."""
+    if op.verb == "app.flag" and op.action == "remove":  # a removed key may be a secret: always the owner's
+        return None
     if op.verb in APP_VERBS:
         entry = catalog.apps.get(op.app or "")
         return op.app if entry is not None and entry.test and entry.server == op.server else None
@@ -451,6 +486,8 @@ def test_envs(catalog: Catalog, server: str) -> dict:
         env = {"user": entry.user, "dir": entry.dir}
         if entry.python:
             env.update(python=entry.python, tools=sorted(entry.tools))
+        if entry.probes:
+            env["probes"] = entry.probes
         if entry.php:
             env.update(php=entry.php, spark=sorted(entry.spark))
         if entry.flag_file and entry.flag_format == "env":
@@ -464,6 +501,13 @@ def test_envs(catalog: Catalog, server: str) -> dict:
             env["read"] = sorted(entry.read)
         envs[name] = env
     return {"schema_version": 1, "envs": envs}
+
+
+def test_envs_text(envs: dict) -> str:
+    """The bytes of test-envs.json as text: the form deploy_target.sh installs (agent-exec-gate --test-envs) and the
+    gate forms again for a gate.testenvs step, so its sha256 is one value on the stage, the target and the owner's
+    machine."""
+    return json.dumps(envs, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
 
 
 def load_inventory(path: Optional[Path] = None) -> FrozenSet[str]:
@@ -544,7 +588,7 @@ def validate_operation(op: object, catalog: Catalog, inventory: Iterable[str], e
         if entry is None:
             raise ProposalError(f"server {server} has no ordinary operations in the catalog")
         if verb in TYPED_VERBS:
-            app = _typed_step(op, verb, catalog)
+            app = _typed_step(op, verb, catalog, server)
         if verb in ("service.restart", "service.start", "service.reload"):
             unit = op.get("unit")
             if not isinstance(unit, str) or not UNIT.fullmatch(unit) or unit not in entry.units:
@@ -574,7 +618,7 @@ def _app_step(op: dict, verb: str, server: str, catalog: Catalog) -> dict:
     if verb == "app.tool":
         tool, args = op.get("tool"), op.get("args")
         spark = tool == SPARK and bool(entry.php)  # the tree's spark under php
-        if not isinstance(tool, str) or not (spark or tool in entry.tools):
+        if not isinstance(tool, str) or not (spark or entry.is_tool(tool)):
             raise ProposalError(f"{name}: tool {tool!r} is not a tool of this environment")
         if not isinstance(args, list) or len(args) > MAX_ARGS or not all(
                 isinstance(a, str) and APP_ARG.fullmatch(a) for a in args):
@@ -585,6 +629,8 @@ def _app_step(op: dict, verb: str, server: str, catalog: Catalog) -> dict:
                                 f"({', '.join(sorted(entry.spark))}), not {args[0] if args else 'nothing'!r}")
         fields = {"app": name, "tool": tool, "args": tuple(args)}
         argv = prefix + [entry.php if spark else entry.python, tool] + args
+    elif op.get("action", "set") != "set":
+        fields, argv = _remove_key(op, name, entry, prefix)
     elif entry.flag_format == "env":  # a listed key of the env file takes one of its listed values
         key, value = op.get("key"), op.get("value")
         if "section" in op:
@@ -613,13 +659,46 @@ def _app_step(op: dict, verb: str, server: str, catalog: Catalog) -> dict:
     return dict(fields, argv=tuple(argv))
 
 
-def _typed_step(op: dict, verb: str, catalog: Catalog) -> dict:
-    """The fields of a cron.line, file.drop or gate.script step; its content is read by the gate's policy
-    (kd.exec_policy.cron_problem, drop_problem) here and again on the target."""
+def _remove_key(op: dict, name: str, entry: AppEntry, prefix: List[str]) -> Tuple[dict, List[str]]:
+    """An app.flag step with ``"action": "remove"``: one key of the entry's file goes — an ini key by its section,
+    an env key by its name, any key, listed or not (the keys of KD-9449 were no switches). It carries no value, prints
+    none and never belongs to the test zone (test_env_of): a value may be a secret, so the owner signs every one."""
+    if op.get("action") != "remove":
+        raise ProposalError(f"{name}: action must be set or remove")
+    if "value" in op:
+        raise ProposalError(f"{name}: a key to remove has no value")
+    if not entry.flag_file:
+        raise ProposalError(f"{name}: this environment has no config file in the catalog")
+    key = op.get("key")
+    if entry.flag_format == "env":
+        if "section" in op:
+            raise ProposalError(f"{name}: a key of {entry.flag_file} has no section")
+        if not isinstance(key, str) or not APP_ENV_KEY.fullmatch(key):
+            raise ProposalError(f"{name}: key {key!r} is not a key name (letters, digits, _ and .)")
+        return ({"app": name, "key": key, "action": "remove"},
+                prefix + ["python3", "-I", FLAG_HELPER, "--remove", "--env", entry.flag_file, key])
+    section = op.get("section")
+    if not isinstance(section, str) or not APP_SECTION.fullmatch(section):
+        raise ProposalError(f"{name}: section {section!r} is not a section name (lowercase letters, digits, _)")
+    if not isinstance(key, str) or not APP_INI_KEY.fullmatch(key):
+        raise ProposalError(f"{name}: key {key!r} is not a key name (letters, digits, _ . -)")
+    return ({"app": name, "section": section, "key": key, "action": "remove"},
+            prefix + ["python3", "-I", FLAG_HELPER, "--remove", entry.flag_file, section, key])
+
+
+def _typed_step(op: dict, verb: str, catalog: Catalog, server: str) -> dict:
+    """The fields of a cron.line, file.drop, gate.script or gate.testenvs step; a cron line's and a file's content is
+    read by the gate's policy (kd.exec_policy.cron_problem, drop_problem) here and again on the target."""
     if verb == "gate.script":
         if op.get("value") not in ("on", "off"):
             raise ProposalError('gate.script: value must be "on" or "off"')
         return {"value": op["value"]}
+    if verb == "gate.testenvs":
+        # the list of this server out of the catalog of this moment; a stored, signed plan carries exactly it
+        envs = test_envs(catalog, server)
+        if "envs" in op and op["envs"] != envs:
+            raise ProposalError(ENVS_CHANGED.format(server=server))
+        return {"envs": test_envs_text(envs)}
     mark, action = op.get("mark"), op.get("action")
     if not isinstance(mark, str) or not TASK_ID.fullmatch(mark):
         raise ProposalError(f"{verb}: mark must be a card number like KD-123")
@@ -770,6 +849,8 @@ def remote_argv(op: Operation, catalog: Catalog) -> List[str]:
         return ["systemctl", "reload", op.unit]
     if op.verb == "gate.script":
         return ["python3", "-I", TYPED_HELPER, "script", op.value]
+    if op.verb == "gate.testenvs":
+        return ["python3", "-I", TYPED_HELPER, "testenvs", op.envs]
     if op.verb == "cron.line":
         return ["python3", "-I", TYPED_HELPER, "cron", op.mark, op.action] + ([op.line] if op.action == "set" else [])
     if op.verb == "file.drop":
@@ -840,6 +921,13 @@ def mechanics(op: Operation) -> str:
         return f"{op.server}: перечитать конфигурацию {op.unit}"
     if op.verb == "app.tool":
         return f"{op.server}: {op.app} — {' '.join((op.tool,) + op.args)}"
+    if op.verb == "gate.testenvs":
+        names = sorted(json.loads(op.envs)["envs"])
+        return (f"{op.server}: список тестовых окружений сервера — {', '.join(names) or 'пусто'} "
+                f"(sha256 {hashlib.sha256(op.envs.encode('utf-8')).hexdigest()})")
+    if op.verb == "app.flag" and op.action == "remove":  # its argv ends <file> <section> <key> or --env <file> <key>
+        where = f"[{op.section}] " if op.section else ""
+        return f"{op.server}: {op.app} — удалить ключ {where}{op.key} из {op.argv[-3 if op.section else -2]}"
     if op.verb == "app.flag" and not op.section:  # an env switch: its argv ends --env <file> <key> <value>
         return f"{op.server}: {op.app} — переключатель {op.argv[-3]} {op.key} = {op.value}"
     if op.verb == "app.flag":

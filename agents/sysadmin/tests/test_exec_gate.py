@@ -1714,6 +1714,113 @@ def test_the_list_of_a_server_carries_its_reads():
     assert code == 0 and json.loads(out)["envs"]["shop-test"]["read"] == ["logs", "writable/logs"]
 
 
+# --- KD-9542: a key removed, the probe template, gate.testenvs ------------------------------------------------
+REMOVE_INI = APP_ARGV[:7] + HELPER + ["--remove", "config.ini", "db", "webhook_sink_token"]
+REMOVE_ENV = ZONE_PREFIX + [ZONE_DIR] + HELPER + ["--remove", "--env", ".env", "encryption.key"]
+
+
+def test_a_key_removal_has_its_own_shape_and_is_never_of_the_zone():
+    for argv in (REMOVE_INI, REMOVE_ENV):
+        assert gate.expected_argv({"verb": "app.flag", "argv": argv}, "apt") == argv
+        assert gate.test_env(zone_op("app.flag", argv), envs_of()) is None
+    with pytest.raises(gate.Deny, match="подпись владельца passkey"):
+        zone_verify(unsigned(zone_proposal(zone_op("app.flag", REMOVE_ENV))))
+
+
+@pytest.mark.parametrize("argv", [
+    _swap(REMOVE_INI, 11, "../config.ini"),
+    _swap(REMOVE_INI, 12, "Db"),
+    _swap(REMOVE_INI, 13, "a b"),
+    _swap(REMOVE_INI, 13, "--all"),
+    _swap(REMOVE_ENV, 11, "--ini"),
+    _swap(REMOVE_ENV, 12, "sub/.env"),
+    _swap(REMOVE_ENV, 13, "$(id)"),
+    REMOVE_INI + ["x"],
+    REMOVE_ENV[:13],
+])
+def test_a_key_removal_of_another_shape_is_refused(argv):
+    with pytest.raises(gate.Deny, match="шаге приложения"):
+        gate.expected_argv({"verb": "app.flag", "argv": argv}, "apt")
+
+
+PROBE_ENVS = json.loads(json.dumps(ENVS))
+PROBE_ENVS["envs"]["app-staging"]["probes"] = "tools/probe_*.py"
+Z_PROBE = _swap(Z_TOOL, 8, "tools/probe_x.py")
+
+
+@pytest.mark.parametrize("tool, name", [
+    ("tools/probe_x.py", "app-staging"),
+    ("tools/probe_doordash_store.py", "app-staging"),
+    ("tools/x.py", None),
+    ("tools/probe_../a.py", None),
+    ("tools/sub/probe_x.py", None),
+    ("tools/probe_X.py", None),
+    ("probe_x.py", None),
+])
+def test_fits_tool_takes_a_probe_of_the_template_only(tool, name):
+    op = zone_op("app.tool", _swap(Z_TOOL, 8, tool))
+    assert gate.test_env(op, gate.validate_test_envs(PROBE_ENVS)) == name
+    assert gate.test_env(op, envs_of()) is None  # no template — no probe
+
+
+def test_an_unsigned_probe_of_the_template_runs_in_the_zone():
+    checked = zone_verify(unsigned(zone_proposal(zone_op("app.tool", Z_PROBE))), gate.validate_test_envs(PROBE_ENVS))
+    assert checked["test_env"] == "app-staging" and checked["argv"] == Z_PROBE
+
+
+@pytest.mark.parametrize("probes", ["tools/*.py", "tools/probe_x.py", "/var/www/probe_*.py", "../probe_*.py", 7])
+def test_a_malformed_probe_template_spoils_the_list(probes):
+    data = json.loads(json.dumps(ENVS))
+    data["envs"]["app-staging"]["probes"] = probes
+    with pytest.raises(gate.Deny, match="повреждён"):
+        gate.validate_test_envs(data)
+    data["envs"]["shop-test"]["probes"] = "tools/probe_*.py"  # a php entry has no python tools
+    with pytest.raises(gate.Deny, match="повреждён"):
+        gate.validate_test_envs(data)
+
+
+def test_the_list_of_a_server_carries_its_probe_template():
+    from kd import admin_operations as ops
+
+    catalog = json.loads(json.dumps(ZONE_CATALOG))
+    catalog["apps"]["app-staging"]["probes"] = "tools/probe_*.py"
+    code, out, _ = list_of(ALIAS, catalog)
+    assert code == 0 and json.loads(out)["envs"]["app-staging"]["probes"] == "tools/probe_*.py"
+    assert out == ops.test_envs_text(ops.test_envs(ops.Catalog.from_dict(catalog), ALIAS))
+
+
+def test_gate_testenvs_mirrors_the_stage_and_needs_the_owners_signature(owner):
+    from kd import admin_operations as ops
+
+    catalog_data = json.loads(json.dumps(ZONE_CATALOG))
+    catalog_data["verbs"] = list(ops.TYPED_VERBS)
+    catalog_data["apps"]["app-staging"]["probes"] = "tools/probe_*.py"
+    catalog = ops.Catalog.from_dict(catalog_data)
+    proposal = typed_plan({"verb": "gate.testenvs"})
+    stage = ops.validate_operation(proposal["operations"][0], catalog, {ALIAS}, {ALIAS})
+    proposal = typed_plan(stage.as_dict())  # the signed plan carries the stage's list
+    words = ["testenvs", ops.test_envs_text(ops.test_envs(catalog, ALIAS))]
+    assert ops.remote_argv(stage, catalog) == TYPED + words
+    command = gate.quote_argv(TYPED + words)
+    assert verify(signed_plan(owner, 1, proposal=proposal, command=command), owner.registry())["argv"] == TYPED + words
+    # unsigned, even with a list installed: a list is never of the zone
+    with pytest.raises(gate.Deny, match="подпись владельца passkey"):
+        zone_verify(unsigned(proposal), gate.validate_test_envs(PROBE_ENVS))
+
+
+@pytest.mark.parametrize("envs", [
+    {"schema_version": 2, "envs": {}},
+    {"schema_version": 1, "envs": {"x": {"user": "root", "dir": "/var/www/x", "php": "php", "spark": ["m"]}}},
+    {"schema_version": 1, "envs": []},
+    "list",
+])
+def test_the_gate_reads_a_delivered_list_itself(owner, envs):
+    proposal = typed_plan({"verb": "gate.testenvs", "envs": envs})
+    command = gate.quote_argv(TYPED + ["testenvs", json.dumps(envs, sort_keys=True, indent=1) + "\n"])
+    with pytest.raises(gate.Deny):
+        verify(signed_plan(owner, 1, proposal=proposal, command=command), owner.registry())
+
+
 def test_the_helpers_reboot_in_a_plan_step_is_critical(host, owner):
     # system.reboot is a critical action; a script step calling the helper's reboot is refused in both
     # modes

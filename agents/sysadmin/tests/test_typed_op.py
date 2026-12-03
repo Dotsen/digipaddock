@@ -1,6 +1,8 @@
 """agent-typed-op — one root cron line, one sysctl/logrotate file, the target's script switch."""
 
+import hashlib
 import io
+import json
 
 import pytest
 
@@ -155,6 +157,56 @@ def test_script_switch(tmp_path):
     assert "без изменений" in op.script(["on"], flag)
     with pytest.raises(op.Refuse):
         op.script(["maybe"], flag)
+
+
+def _envs_text(envs):
+    return json.dumps({"schema_version": 1, "envs": envs}, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+
+
+API = {"user": "www-data", "dir": "/var/www/api", "python": "./venv/bin/python", "tools": ["tools/a.py"],
+       "probes": "tools/probe_*.py", "read": ["logs"]}
+
+
+def test_testenvs_writes_the_list_atomically_and_prints_its_sha256(tmp_path):
+    path = tmp_path / "test-envs.json"
+    path.write_text(_envs_text({"api": dict(API, tools=["tools/old.py"])}))
+    text = _envs_text({"api": API})
+    said = op.testenvs([text], str(path))
+    assert path.read_text() == text and oct(path.stat().st_mode & 0o777) == "0o644"
+    assert hashlib.sha256(text.encode()).hexdigest() in said and "окружения: api" in said
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["test-envs.json"]  # no draft left
+
+
+def test_testenvs_of_a_list_with_no_entries_removes_the_file(tmp_path):
+    path = tmp_path / "test-envs.json"
+    path.write_text(_envs_text({"api": dict(API, read=[])}))
+    assert "убран" in op.testenvs([_envs_text({})], str(path)) and not path.exists()
+    assert "убран" in op.testenvs([_envs_text({})], str(path))  # none installed: nothing to do
+
+
+@pytest.mark.parametrize("installed", [None, {"api": dict(API, read=["logs/other"])}, "not json"])
+def test_testenvs_refuses_a_list_whose_reads_differ_from_the_installed_one(tmp_path, installed):
+    path = tmp_path / "test-envs.json"
+    if installed is not None:
+        path.write_text(installed if isinstance(installed, str) else _envs_text(installed))
+    before = path.read_bytes() if path.exists() else None
+    with pytest.raises(op.Refuse, match="deploy_target.sh"):
+        op.testenvs([_envs_text({"api": API})], str(path))
+    assert (path.read_bytes() if path.exists() else None) == before
+
+
+@pytest.mark.parametrize("text", ["[]\n", "{\"schema_version\": 2, \"envs\": {}}\n", "{not json}\n",
+                                  _envs_text({}).rstrip("\n")])
+def test_testenvs_refuses_what_is_not_a_list_text(tmp_path, text):
+    with pytest.raises(op.Refuse):
+        op.testenvs([text], str(tmp_path / "test-envs.json"))
+    assert not (tmp_path / "test-envs.json").exists()
+
+
+def test_testenvs_refuses_a_leftover_draft(tmp_path):
+    (tmp_path / ".test-envs.json.kd-new").write_text("x")
+    with pytest.raises(op.Refuse, match="незаконченная"):
+        op.testenvs([_envs_text({"api": dict(API, read=[])})], str(tmp_path / "test-envs.json"))
 
 
 def test_reboot_writes_the_snapshot_then_reboots(roots):

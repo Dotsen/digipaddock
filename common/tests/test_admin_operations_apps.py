@@ -710,3 +710,95 @@ def test_a_test_entry_may_name_directories_the_agents_read():
 def test_a_malformed_read_list_is_refused(over, why):
     with pytest.raises(ops.CatalogError, match=why):
         catalog(**over)
+
+
+# --- the probe template (KD-9542): tools/probe_*.py without a catalog change per probe ----------------------------
+@pytest.mark.parametrize("tool", ["tools/probe_x.py", "tools/probe_doordash_store.py", "tools/probe_2.py"])
+def test_the_probe_template_takes_a_probe_of_its_directory(tool):
+    op = check(tool_step(tool=tool, args=["--store", "7"]), catalog(probes="tools/probe_*.py"))
+    assert list(op.argv) == PREFIX + ["./venv/bin/python", tool, "--store", "7"]
+
+
+@pytest.mark.parametrize("tool", ["tools/x.py", "tools/probe_../a.py", "tools/sub/probe_x.py", "probe_x.py",
+                                  "tools/probe_X.py", "tools/probe_.py", "tools/probe_x.sh", "tools/probe_x.py.py",
+                                  "./tools/probe_x.py", "tools/probe_x-y.py"])
+def test_the_probe_template_refuses_anything_else(tool):
+    with pytest.raises(ops.ProposalError, match="not a tool"):
+        check(tool_step(tool=tool, args=[]), catalog(probes="tools/probe_*.py"))
+
+
+def test_without_the_template_a_probe_is_no_tool():
+    with pytest.raises(ops.ProposalError, match="not a tool"):
+        check(tool_step(tool="tools/probe_x.py", args=[]))
+    # a tool the entry lists stays a tool next to the template
+    assert check(tool_step(), catalog(probes="tools/probe_*.py")).tool == "tools/partner_admin.py"
+
+
+@pytest.mark.parametrize("probes", ["tools/*.py", "tools/probe_x.py", "/var/www/probe_*.py", "../probe_*.py",
+                                    "tools/probe_*", ["tools/probe_*.py"], ""])
+def test_a_malformed_probe_template_is_refused(probes):
+    with pytest.raises(ops.CatalogError, match="probes"):
+        catalog(probes=probes)
+
+
+def test_a_probe_template_needs_python_tools():
+    with pytest.raises(ops.CatalogError, match="probes"):
+        php_catalog(probes="tools/probe_*.py")
+
+
+def test_test_envs_carries_the_probe_template():
+    out = php_data(test=True)
+    out["apps"]["app-staging"].update(test=True, probes="tools/probe_*.py")
+    envs = ops.test_envs(ops.Catalog.from_dict(out), "node-c")["envs"]
+    assert envs["app-staging"]["probes"] == "tools/probe_*.py" and "probes" not in envs["shop-test"]
+
+
+# --- a key removed from the entry's config file (KD-9542) ---------------------------------------------------------
+def removal(step):
+    """A step without the keys set to None (a removal names no value)."""
+    return {k: v for k, v in step.items() if v is not None}
+
+
+def test_app_flag_removes_an_ini_key_of_any_section():
+    cat = catalog()
+    op = check(removal(flag_step(section="db", key="webhook_sink_token", value=None, action="remove")), cat)
+    assert list(op.argv) == PREFIX + ["python3", "-I", ops.FLAG_HELPER, "--remove", "config.ini", "db",
+                                      "webhook_sink_token"]
+    stored = op.as_dict()
+    assert stored["action"] == "remove" and "value" not in stored
+    assert check(stored, cat) == op
+    assert ops.mechanics(op) == "node-c: app-staging — удалить ключ [db] webhook_sink_token из config.ini"
+
+
+def test_app_flag_removes_an_env_key_listed_or_not():
+    cat = php_catalog()
+    op = check(removal(env_step(key="encryption.key", value=None, action="remove")), cat)
+    assert list(op.argv) == PHP_PREFIX + ["python3", "-I", ops.FLAG_HELPER, "--remove", "--env", ".env",
+                                          "encryption.key"]
+    assert check(op.as_dict(), cat) == op
+    assert ops.mechanics(op) == "node-c: shop-test — удалить ключ encryption.key из .env"
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"value": "1"}, "no value"),
+    ({"action": "drop"}, "set or remove"),
+    ({"key": "a b"}, "key"),
+    ({"key": "9key"}, "key"),
+    ({"section": "../db"}, "section"),
+    ({"section": None}, "section"),
+])
+def test_app_flag_remove_refuses_a_malformed_step(over, why):
+    with pytest.raises(ops.ProposalError, match=why):
+        check(removal(flag_step(**{"value": None, "action": "remove", **over})))
+
+
+def test_app_flag_remove_is_never_of_the_test_zone():
+    cat = zone_catalog()
+    remove = removal(env_step(key="encryption.key", value=None, action="remove"))
+    assert ops.test_env_of(check(remove, cat), cat) is None
+    assert ops.test_zone(_proposal(cat, env_step(), remove), cat) == ()
+    assert ops.test_env_of(check(env_step(), cat), cat) == "shop-test"  # a set step stays of the zone
+
+
+def test_an_explicit_set_action_is_the_old_step():
+    assert check(flag_step(action="set")) == check(flag_step())
