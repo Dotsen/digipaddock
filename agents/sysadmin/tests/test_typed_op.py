@@ -3,6 +3,9 @@
 import hashlib
 import io
 import json
+import os
+import time
+from pathlib import Path
 
 import pytest
 
@@ -240,6 +243,133 @@ def test_a_reboot_that_systemctl_refuses_is_a_refusal(roots):
         op.reboot([], run=run)
 
 
+DAY = 86400
+NOW = 2_000_000_000
+
+
+def _age(path, days, now=NOW):
+    os.utime(str(path), (now - days * DAY, now - days * DAY), follow_symlinks=False)
+
+
+def _copy(root, name, days, inner_days=None, now=NOW):
+    """/root/<name>/crontab.before, everything <days> old; <inner_days> — the file's own age."""
+    folder = root / name
+    folder.mkdir()
+    (folder / "crontab.before").write_text("x\n")
+    _age(folder / "crontab.before", days if inner_days is None else inner_days, now)
+    _age(folder, days, now)
+    return folder
+
+
+def test_prune_removes_the_copies_older_than_30_days_and_keeps_newer(roots):
+    root = roots[2]
+    old = _copy(root, "kd-7", 31)
+    fresh = _copy(root, "kd-8", 29)
+    # an old directory with one newer change inside: its newest change counts
+    touched = _copy(root, "kd-9", 40, inner_days=2)
+    nested = _copy(root, "kd-10", 45)
+    (nested / "before-reboot-x").mkdir()
+    (nested / "before-reboot-x" / "ss.txt").write_text("y")
+    _age(nested / "before-reboot-x" / "ss.txt", 1)
+    _age(nested / "before-reboot-x", 45)
+    _age(nested, 45)
+    done, failed = op.prune([], now=NOW)
+    assert failed == [] and not old.exists()
+    assert fresh.exists() and touched.exists() and nested.exists()
+    assert done == ["%s: удалён, последнее изменение 2033-04-17" % old]
+
+
+def test_prune_touches_only_real_kd_directories_and_never_follows_a_link(roots, tmp_path):
+    root = roots[2]
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep")
+    _age(outside / "keep", 90)
+    _age(outside, 90)
+    (root / "kd-1").symlink_to(outside)  # a link with a card's name
+    (root / "kd-2").write_text("a file")
+    _age(root / "kd-2", 90)
+    for name in ("kd9503", "kd-12x", ".ssh", "KD-3", "kd-"):
+        _copy(root, name, 90)
+    inner = _copy(root, "kd-4", 90)
+    (inner / "link").symlink_to(outside / "keep")  # a link inside a removed copy: only the link goes
+    _age(inner / "link", 90)
+    _age(inner, 90)
+    done, failed = op.prune([], now=NOW)
+    assert failed == [] and len(done) == 1 and not inner.exists()
+    assert (outside / "keep").read_text() == "keep"
+    assert (root / "kd-1").is_symlink() and (root / "kd-2").read_text() == "a file"
+    for name in ("kd9503", "kd-12x", ".ssh", "KD-3", "kd-"):
+        assert (root / name / "crontab.before").exists(), name
+
+
+def test_prune_goes_on_after_a_directory_it_cannot_remove_and_main_exits_1(
+    roots, monkeypatch
+):
+    root = roots[2]
+    for name in ("kd-1", "kd-2", "kd-3"):
+        _copy(root, name, 60)
+    real = op.shutil.rmtree
+
+    def remove(path):
+        if path.endswith("kd-2"):
+            raise PermissionError(13, "Permission denied")
+        real(path)
+
+    done, failed = op.prune([], now=NOW, remove=remove)
+    assert len(done) == 2 and len(failed) == 1 and "kd-2" in failed[0]
+    assert not (root / "kd-1").exists() and not (root / "kd-3").exists()
+    assert (root / "kd-2").exists()
+    # main runs on the clock: the same two copies, old by today
+    monkeypatch.setattr(op.shutil, "rmtree", remove)
+    real(str(root / "kd-2"))
+    _copy(root, "kd-2", 60, now=time.time())
+    _copy(root, "kd-5", 60, now=time.time())
+    out, err = io.StringIO(), io.StringIO()
+    assert op.main(["prune"], out, err) == 1
+    assert "kd-2: не удалён" in err.getvalue() and "kd-5: удалён" in out.getvalue()
+    assert "удалено 1, не удалось 1" in out.getvalue()
+
+
+def test_prune_takes_no_arguments_and_reports_an_empty_run(roots):
+    with pytest.raises(op.Refuse):
+        op.prune(["/root"])
+    out, err = io.StringIO(), io.StringIO()
+    assert op.main(["prune"], out, err) == 0
+    assert out.getvalue() == "prune: удалено 0, не удалось 0 (срок 30 дней)\n"
+
+
+def test_prune_is_no_step_of_a_plan():
+    """The timer runs prune; neither the stage's catalog nor a server's gate forms a plan step of it."""
+    from kd import admin_operations
+
+    from gate import agent_exec_gate as gate
+
+    verbs = admin_operations.VERBS + admin_operations.TYPED_VERBS + admin_operations.APP_VERBS
+    assert not [verb for verb in verbs if "prune" in verb]
+    for module in (admin_operations, gate):  # the helper's words are formed only for its plan verbs
+        assert '"prune"' not in Path(module.__file__).read_text(encoding="utf-8")
+    for verb in ("cron.line", "file.drop", "gate.script"):
+        with pytest.raises(gate.Deny):
+            gate.typed_argv(verb, {"value": "prune", "mark": "prune", "action": "prune"})
+
+
 def test_main_reports_a_refusal_with_exit_2():
     out, err = io.StringIO(), io.StringIO()
     assert op.main(["reboot"], out, err) == 2 and "agent-typed-op" in err.getvalue()
+
+
+def test_the_instructions_example_keeps_its_copy_in_the_cards_directory_and_passes_the_rules():
+    """The sysadmin's example plan copies into /root/kd-<n>/, which prune cleans, and the stage takes it."""
+    from kd import exec_policy
+
+    from sysadmin import denylist
+
+    role = (Path(op.__file__).resolve().parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+    example = role.split('"script": "set -e', 1)[1].split('", "what"', 1)[0]
+    script = json.loads('"set -e%s"' % example)
+    assert "cp /etc/nginx/nginx.conf /root/kd-<n>/\n" in script and "/root/nginx" not in role
+    script = script.replace("<n>", "9531")
+    assert exec_policy.protect(script) is None and exec_policy.classify(script) is None
+    assert denylist.check(script, "node-a") is None
+    assert op.COPY_DIR.match("kd-9531")

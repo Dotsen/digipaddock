@@ -19,7 +19,8 @@ such a step can do, so it is narrow on purpose:
   key's name in any case — and an indented line of the key, which configparser reads by the indent around it, is a
   refusal: a second line of the key would stop the application at its next start;
 - the day's first state is kept in ``<file>.bak-YYYY-MM-DD`` (a later step of the same day does not overwrite it);
-  the new content is written to ``<file>.new`` and renamed over the file, so a reader never sees half of it;
+  the new content is written to ``<file>.new`` and renamed over the file, so a reader never sees half of it; after
+  the write the file's own backups dated more than 30 days before today are removed (they may hold secrets);
 - a value that is already set changes nothing and is not an error.
 
 The env form sets one key of an env file (``.env``): which keys and which values is the catalog's list, checked
@@ -38,6 +39,7 @@ Exit 0 prints the prior and new flag values, using a placeholder for an absent v
 the reason otherwise.
 Python 3.6+ and stdlib only: the targets include AlmaLinux 8 with the system Python 3.6."""
 
+import datetime
 import os
 import re
 import stat
@@ -54,6 +56,7 @@ INI_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,80}")  # a key the remove form d
 ENV_OTHER = "другое"
 HEADER = re.compile(rb"\[([^\]\r\n]+)\][ \t]*(?:[#;].*)?$")
 MAX_BYTES = 1024 * 1024
+KEEP_DAYS = 30  # a day backup older than this goes after the next write (the owner's term, KD-9533)
 
 
 class Refuse(Exception):
@@ -346,9 +349,41 @@ def change(argv, cwd, today):
         except OSError:
             pass
         raise Refuse("%s не записан: %s" % (name, error.strerror))
+    pruned = prune_backups(cwd, name, today)
     if removing:
-        return "%s: removed" % label
-    return "%s: %s -> %s" % (label, shown, value)
+        return "%s: removed" % label  # a removal prints nothing but this word
+    tail = "; старых копий удалено: %d" % pruned if pruned else ""
+    return "%s: %s -> %s%s" % (label, shown, value, tail)
+
+
+def prune_backups(cwd, name, today):
+    """Remove this file's own day backups (``<name>.bak-YYYY-MM-DD``, regular files) dated more than KEEP_DAYS
+    before today; another file's backups, other names and a backup it cannot remove stay. Returns the count."""
+    try:
+        now = datetime.date(*map(int, today.split("-")))
+    except ValueError:
+        return 0
+    backup = re.compile(re.escape(name) + r"\.bak-([0-9]{4})-([0-9]{2})-([0-9]{2})\Z")
+    count = 0
+    for entry in os.listdir(cwd):
+        match = backup.match(entry)
+        if not match:
+            continue
+        try:
+            day = datetime.date(*map(int, match.groups()))
+        except ValueError:
+            continue
+        if (now - day).days <= KEEP_DAYS:
+            continue
+        path = os.path.join(cwd, entry)
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                continue
+            os.unlink(path)
+        except OSError:
+            continue  # the step's change is done; an old copy left behind is no reason to fail it
+        count += 1
+    return count
 
 
 def main(argv, cwd=None, today=None, out=None, err=None):

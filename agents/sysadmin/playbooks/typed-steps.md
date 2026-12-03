@@ -16,6 +16,10 @@ Read this before you write a plan step `cron.line`, `file.drop`, `gate.script` o
 
 The server runs a typed step's own words, without a shell.
 
+## How long the copies live
+
+A server's `agent-kd-copies.timer` runs `agent-typed-op prune` once a day: it removes each `/root/kd-<n>/` whose newest change is more than 30 days old (`journalctl -u agent-kd-copies` names every directory it removed). A rollback from `crontab.before`, `<name>.before` or a reboot snapshot is possible only within those 30 days; a card that needs its copies longer keeps them by a new step of its own. An `app.flag` step removes its file's own `<file>.bak-YYYY-MM-DD` older than 30 days after each write. `prune` is no plan step.
+
 ## A reboot (`kd-admin-propose-action`)
 
 `"verb": "system.reboot"` in place of `"command"`. The command is formed for you — the server's helper first writes `ip -4/-6 rule`, `wg show`, `ss -tlnpu`, the running services and containers into `/root/kd-<n>/before-reboot-<UTC time>/`, then runs `systemctl reboot`; compare with them after the server is back (`ssh-ro`).

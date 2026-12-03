@@ -31,6 +31,8 @@ EXEC_POLICY=/usr/local/bin/agent-exec-policy
 APP_FLAG=/usr/local/libexec/agent-app-flag
 # what a cron.line, file.drop or gate.script plan step runs as root (the same reason for libexec)
 TYPED_OP=/usr/local/libexec/agent-typed-op
+# the daily cleanup of the steps' copies in /root/kd-<n>/ (agent-typed-op prune): a service and its timer
+COPIES_UNIT=/etc/systemd/system/agent-kd-copies
 # this server's own list of test environments — the steps the exec gate runs without the owner's signature
 TEST_ENVS=$EXEC_GATE_DIR/test-envs.json
 
@@ -274,6 +276,7 @@ if [ "$mode" = check ]; then
   say "app flag helper" "$([ -f "$APP_FLAG" ] && echo "installed (sha256 $(sha256sum "$APP_FLAG" | cut -c1-12))" || echo none)"
   say "typed op helper" "$([ -f "$TYPED_OP" ] && echo "installed (sha256 $(sha256sum "$TYPED_OP" | cut -c1-12))" || echo none)"
   say "script steps" "$([ -e "$EXEC_GATE_DIR/script-off" ] && echo "off (gate.script)" || echo on)"
+  say "copies cleanup" "$([ -f "$COPIES_UNIT.timer" ] && echo "agent-kd-copies.timer $(systemctl is-enabled agent-kd-copies.timer 2>/dev/null || true) $(systemctl is-active agent-kd-copies.timer 2>/dev/null || true)" || echo none)"
   say "test environments" "$([ -f "$TEST_ENVS" ] && echo "a list is installed (sha256 $(sha256sum "$TEST_ENVS" | cut -c1-12)): its steps run unsigned" || echo none)"
   for path in $(test_env_reads "$TEST_ENVS" 2>/dev/null || true); do
     if runuser -u agent-ro -- test -r "$path" -a -x "$path" 2>/dev/null; then say "test env read" "$path: open to agent-ro"
@@ -292,6 +295,10 @@ if [ "$mode" = remove ]; then
   fi
   # shellcheck disable=SC2046 # the test environments' reads close with the list; the gate prints plain paths
   test_env_acl revoke $(test_env_reads "$TEST_ENVS" 2>/dev/null || true)
+  # the copies' cleanup goes with the helper it runs; the copies themselves stay
+  systemctl disable --now agent-kd-copies.timer >/dev/null 2>&1 || true
+  rm -f "$COPIES_UNIT.service" "$COPIES_UNIT.timer"
+  systemctl daemon-reload || true
   rm -f /etc/sudoers.d/agent-ro "$GATE" "$SNAPSHOT" "$USAGE" "$CONF_VIEW" "$FORBIDDEN" "$EXEC_GATE" "$EXEC_POLICY" "$APP_FLAG" "$TYPED_OP" "$EXEC_GATE_DIR/script-off" "$EXEC_GATE_JSON" "$EXEC_SIGNERS" "$TEST_ENVS"
   rm -rf "$EXEC_USED"
   rmdir "$FORBIDDEN_DIR" "$EXEC_GATE_DIR" "$(dirname "$EXEC_USED")" 2>/dev/null || true
@@ -499,6 +506,23 @@ if [ -n "$typed_op_src" ]; then
   install -d -o root -g root -m 0755 "$(dirname "$TYPED_OP")"
   install -o root -g root -m 0755 "$typed_op_src" "$TYPED_OP"
   if command -v restorecon >/dev/null; then restorecon "$TYPED_OP" || true; fi
+fi
+
+# 2e''. The copies' cleanup: agent-kd-copies.timer runs agent-typed-op prune once a day — it removes the
+# /root/kd-<n>/ copies of steps unchanged for 30 days; Persistent= runs a day missed while the server was off at
+# its next boot. It comes with the helper it runs: a server without the helper gets no timer
+if [ -f "$TYPED_OP" ]; then
+  tmp=$(mktemp)
+  printf '[Unit]\nDescription=Remove the copies of plan steps in /root/kd-<n>/ unchanged for 30 days\n\n[Service]\nType=oneshot\nExecStart=%s -I %s prune\n' \
+    "$py" "$TYPED_OP" > "$tmp"
+  install -o root -g root -m 0644 "$tmp" "$COPIES_UNIT.service"
+  printf '[Unit]\nDescription=Daily cleanup of the copies of plan steps in /root/kd-<n>/\n\n[Timer]\nOnCalendar=daily\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
+    > "$tmp"
+  install -o root -g root -m 0644 "$tmp" "$COPIES_UNIT.timer"
+  rm -f "$tmp"
+  if command -v restorecon >/dev/null; then restorecon "$COPIES_UNIT.service" "$COPIES_UNIT.timer" || true; fi
+  systemctl daemon-reload
+  systemctl enable --now agent-kd-copies.timer >/dev/null
 fi
 
 # 2f. Test environments: optional — an install without --test-envs leaves an installed list alone. The

@@ -8,6 +8,7 @@
     agent-typed-op script off|on                    the target's switch that refuses script steps
     agent-typed-op testenvs <text>                  the gate's list of test environments (test-envs.json)
     agent-typed-op reboot <KD-N>                    system.reboot: the snapshot, then systemctl reboot
+    agent-typed-op prune                            the timer's cleanup of the copies, never a plan step
 
 The exec gate runs it as a step of a plan the owner signed (``python3 -I /usr/local/libexec/agent-typed-op …``,
 without a shell) after it has read the content with its policy (kd.exec_policy: ``cron_problem``, ``drop_problem``).
@@ -30,14 +31,20 @@ Here only the shape is checked again; what it does is narrow on purpose:
 - reboot: only as the critical action ``system.reboot`` the owner signs as an exact command (the policy calls this
   helper's reboot critical in a plan step); the routing rules, WireGuard, listeners, running services and containers
   go to ``/root/kd-<n>/before-reboot-<UTC>/``, then ``systemctl reboot``.
+- prune: the daily run of ``agent-kd-copies.timer`` (target_setup.sh installs it), not a step of any plan. It removes
+  the directories ``/root/kd-<digits>/`` — real directories, never a link — where nothing changed for ``KEEP_DAYS``
+  days: the newest ``mtime`` (lstat) of the directory and of everything inside it, links not followed. A line per
+  removed directory; a directory it could not remove does not stop the others and makes the exit code 1.
 
-Exit 0 and one line of what changed; exit 2 and the reason otherwise.
+Exit 0 and one line of what changed (prune: a line per directory, exit 1 when one stayed); exit 2 and the reason
+otherwise.
 Python 3.6+ and stdlib only: the targets include AlmaLinux 8 with the system Python 3.6."""
 
 import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -55,6 +62,8 @@ COPIES = "/root"
 SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 MARK = " # kd:"
 TIMEOUT = 60
+KEEP_DAYS = 30  # the owner's term for the copies (KD-9533)
+COPY_DIR = re.compile(r"kd-[0-9]{1,8}\Z")  # what prune may remove in COPIES: a card's copies, nothing else
 
 
 class Refuse(Exception):
@@ -421,6 +430,50 @@ def reboot(argv, run=None, stamp=None):
     return "снимок в %s; перезагрузка запущена" % folder
 
 
+def _raise(error):
+    raise error
+
+
+def newest_change(path):
+    """The newest mtime (lstat) of a directory and of everything inside it; a link is not followed."""
+    newest = os.lstat(path).st_mtime
+    for top, folders, files in os.walk(path, onerror=_raise):
+        for name in folders + files:
+            newest = max(newest, os.lstat(os.path.join(top, name)).st_mtime)
+    return newest
+
+
+def prune(argv, now=None, remove=None):
+    """(lines of removed directories, lines of the ones that stayed by an error): the copies of COPIES whose newest
+    change is older than KEEP_DAYS days."""
+    if argv:
+        raise Refuse("prune — без аргументов")
+    limit = (time.time() if now is None else now) - KEEP_DAYS * 86400
+    remove = remove or shutil.rmtree
+    done, failed = [], []
+    for name in sorted(os.listdir(COPIES)):
+        if not COPY_DIR.match(name):
+            continue
+        path = os.path.join(COPIES, name)
+        try:
+            if not stat.S_ISDIR(os.lstat(path).st_mode):
+                continue  # a link or a file with a card's name is not a copy
+            newest = newest_change(path)
+            if newest >= limit:
+                continue
+            remove(path)  # shutil.rmtree unlinks a link inside, never what it points to
+        except OSError as error:
+            failed.append(
+                "%s: не удалён: %s" % (path, error.strerror or error.__class__.__name__)
+            )
+            continue
+        done.append(
+            "%s: удалён, последнее изменение %s"
+            % (path, time.strftime("%Y-%m-%d", time.gmtime(newest)))
+        )
+    return done, failed
+
+
 def main(argv, out=None, err=None):
     out = out or sys.stdout
     err = err or sys.stderr
@@ -432,8 +485,19 @@ def main(argv, out=None, err=None):
         "reboot": reboot,
     }
     try:
+        if argv[:1] == ["prune"]:
+            done, failed = prune(list(argv[1:]))
+            for line in done:
+                out.write(line + "\n")
+            for line in failed:
+                err.write("agent-typed-op: %s\n" % line)
+            out.write(
+                "prune: удалено %d, не удалось %d (срок %d дней)\n"
+                % (len(done), len(failed), KEEP_DAYS)
+            )
+            return 1 if failed else 0
         if not argv or argv[0] not in verbs:
-            raise Refuse("нужно cron, file, script, testenvs или reboot")
+            raise Refuse("нужно cron, file, script, testenvs, reboot или prune")
         line = verbs[argv[0]](list(argv[1:]))
     except Refuse as refusal:
         err.write("agent-typed-op: %s\n" % refusal)

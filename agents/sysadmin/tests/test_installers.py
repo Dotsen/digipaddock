@@ -625,6 +625,61 @@ def test_the_typed_op_helper_is_installed_checked_and_removed_like_the_flag_help
     assert "--typed-op $remote_dir/agent_typed_op.py" in DEPLOY
 
 
+def _copies_step(tmp_path, helper):
+    """Step 2e'' of target_setup.sh with install, systemctl and restorecon as stubs that log their calls."""
+    import pytest
+    bash = _bash_exe()
+    if bash is None or os.name != "posix":
+        pytest.skip("нет bash")
+    step = "if [ -f \"$TYPED_OP\" ]; then" + TARGET.split("# 2e''.", 1)[1].split('if [ -f "$TYPED_OP" ]; then', 1)[1]
+    step = step.split("\nfi\n", 1)[0] + "\nfi\n"
+    log = tmp_path / "calls"
+    script = (
+        "set -euo pipefail\n"
+        f'install() {{ echo "install $*" >> "{log}"; cp "$7" "$8"; }}\n'
+        f'systemctl() {{ echo "systemctl $*" >> "{log}"; }}\n'
+        f'restorecon() {{ echo "restorecon $*" >> "{log}"; }}\n'
+        f'py=/usr/bin/python3 TYPED_OP="{helper}" COPIES_UNIT="{tmp_path}/agent-kd-copies"\n' + step)
+    proc = subprocess.run([bash, "-c", script], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def test_target_setup_installs_the_daily_cleanup_of_the_copies(tmp_path):
+    """KD-9531: agent-kd-copies.timer runs agent-typed-op prune once a day; a missed day runs at the next boot."""
+    helper = tmp_path / "agent-typed-op"
+    helper.write_text("#!/usr/bin/python3\n")
+    calls = _copies_step(tmp_path, helper)
+    service = (tmp_path / "agent-kd-copies.service").read_text(encoding="utf-8")
+    timer = (tmp_path / "agent-kd-copies.timer").read_text(encoding="utf-8")
+    assert "[Service]\nType=oneshot\n" in service
+    assert f"ExecStart=/usr/bin/python3 -I {helper} prune\n" in service
+    assert "[Timer]\nOnCalendar=daily\nPersistent=true\n" in timer
+    assert "[Install]\nWantedBy=timers.target\n" in timer
+    assert "\r" not in service + timer
+    installs = [c.split() for c in calls if c.startswith("install ")]
+    assert [c[1:6] for c in installs] == [["-o", "root", "-g", "root", "-m"]] * 2
+    assert [c[6:] == ["0644", c[7], f"{tmp_path}/agent-kd-copies.{kind}"] for c, kind in
+            zip(installs, ("service", "timer"))] == [True, True]
+    assert calls[-2:] == ["systemctl daemon-reload", "systemctl enable --now agent-kd-copies.timer"]
+    # it comes with the helper it runs: without the helper no timer
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    assert _copies_step(bare, bare / "missing") == []
+    assert not (bare / "agent-kd-copies.timer").exists()
+
+
+def test_target_setup_checks_and_removes_the_cleanup_of_the_copies():
+    assert "COPIES_UNIT=/etc/systemd/system/agent-kd-copies" in TARGET
+    check = TARGET.split('if [ "$mode" = check ]')[1].split("\nfi\n")[0]
+    assert 'say "copies cleanup"' in check and "systemctl is-active agent-kd-copies.timer" in check
+    remove = TARGET.split('if [ "$mode" = remove ]')[1].split("exit 0")[0]
+    assert "systemctl disable --now agent-kd-copies.timer" in remove
+    assert 'rm -f "$COPIES_UNIT.service" "$COPIES_UNIT.timer"' in remove
+    # the timer goes before the helper it runs
+    assert remove.index("agent-kd-copies.timer") < remove.index('"$TYPED_OP"')
+
+
 def test_deploy_puts_the_app_flag_helper_and_passes_it():
     assert "put agents/sysadmin/gate/agent_app_flag.py agent_app_flag.py" in DEPLOY
     assert "--app-flag $remote_dir/agent_app_flag.py" in DEPLOY

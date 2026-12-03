@@ -105,6 +105,43 @@ def test_keeps_the_first_backup_of_the_day(tmp_path):
     ).read_bytes() == path.read_bytes().replace(b"api_enabled = 1", b"api_enabled = 0")
 
 
+def test_a_write_removes_only_its_own_backups_older_than_30_days(tmp_path):
+    ini(tmp_path)
+    env(tmp_path)
+    old = ["config.ini.bak-2026-10-01", "config.ini.bak-2026-10-16"]  # 46 and 31 days before 2026-11-16
+    kept = [
+        "config.ini.bak-2026-10-17",  # 30 days: not older yet
+        "config.ini.bak-2026-11-01",
+        "other.ini.bak-2026-01-01",  # another file's
+        ".env.bak-2026-01-01",
+        "config.ini.bak-2026-02-30",  # no such day
+        "config.ini.bak-2026-01-01.gz",
+        "config.ini.bak",
+        "xconfig.ini.bak-2026-01-01",
+    ]
+    for name in old + kept:
+        (tmp_path / name).write_bytes(b"secret=1\n")
+    (tmp_path / "config.ini.bak-2026-01-02").mkdir()  # not a regular file
+    (tmp_path / "config.ini.bak-2026-01-03").symlink_to(tmp_path / "other.ini.bak-2026-01-01")
+    rc, out, err = run(tmp_path, "config.ini", "partner", "api_enabled", "0")
+    assert (rc, err) == (0, "") and "старых копий удалено: 2" in out
+    names = set(os.listdir(str(tmp_path)))
+    assert not names & set(old)
+    assert set(kept) <= names
+    assert {"config.ini.bak-2026-01-02", "config.ini.bak-2026-01-03", "config.ini.bak-2026-11-16"} <= names
+    # a value already set writes nothing and removes nothing
+    (tmp_path / old[0]).write_bytes(b"x")
+    assert "старых" not in run(tmp_path, "config.ini", "partner", "api_enabled", "0")[1]
+    assert (tmp_path / old[0]).exists()
+    # the env form the same way
+    (tmp_path / ".env.bak-2026-10-01").write_bytes(b"x")
+    rc, out, _ = run(tmp_path, "--env", ".env", "CI_ENVIRONMENT", "development")
+    assert rc == 0 and "старых копий удалено: 2" in out
+    assert not (tmp_path / ".env.bak-2026-10-01").exists()
+    assert not (tmp_path / ".env.bak-2026-01-01").exists()
+    assert (tmp_path / old[0]).exists()  # config.ini's copies are not .env's
+
+
 @pytest.mark.parametrize(
     "argv",
     [
