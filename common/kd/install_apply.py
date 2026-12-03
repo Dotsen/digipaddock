@@ -39,7 +39,7 @@ from kd.install_plan import (
     _registry_path,
     build_plan,
 )
-from kd.policy import PolicyError, compile_policy
+from kd.policy import WORK_GIT, WORK_GIT_STUB_MODE, PolicyError, compile_policy
 from kd.registry import RegistryError, load_registry, read_json_object
 
 # Root-owned record of the named ACLs actually granted per agent. revoke() reads it, so a
@@ -421,6 +421,43 @@ def _ensure_dir(path: str, user: str = "root", mode: int = 0o755) -> None:
     account = pwd.getpwnam(user)
     os.chown(target, account.pw_uid, account.pw_gid)
     os.chmod(target, mode)
+
+
+# uid and gid of the work/.git stub (KD-9541); a test without root sets its own
+_STUB_OWNER = (0, 0)
+
+
+def _git_stub(path: str) -> None:
+    """work/.git as root's empty directory nobody writes (kd.policy WORK_GIT). work/ is the agent's, so what stands
+    there is lstat-checked: a stale empty mount point of the sandbox goes, an empty directory is taken over, anything
+    else (content, a link, a gitfile) is refused — the agent is quiesced, nothing of it runs meanwhile."""
+    target = _safe_path(path)  # refuses a link at the path itself too
+    try:
+        info = os.lstat(target)
+    except FileNotFoundError:
+        info = None
+    if info is not None and stat.S_ISREG(info.st_mode) and info.st_size == 0 and not info.st_mode & 0o222:
+        target.unlink()
+        info = None
+    if info is None:
+        target.mkdir(mode=0o700)
+    elif not stat.S_ISDIR(info.st_mode) or any(target.iterdir()):
+        raise ApplyError(f"{path} must be absent or an empty directory: no repository at the top of work/")
+    os.chown(target, *_STUB_OWNER, follow_symlinks=False)
+    os.chmod(target, WORK_GIT_STUB_MODE, follow_symlinks=False)
+
+
+def _git_stub_matches(path: str) -> bool:
+    try:
+        info = os.lstat(_safe_path(path))
+    except (FileNotFoundError, ApplyError):
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and (info.st_uid, info.st_gid) == _STUB_OWNER
+        and stat.S_IMODE(info.st_mode) == WORK_GIT_STUB_MODE
+        and not any(Path(path).iterdir())
+    )
 
 
 def _atomic(path: str, content: bytes, mode: int, gid: int = 0) -> None:
@@ -982,6 +1019,8 @@ class SystemOperations:
             ):
                 if action.target in (f"{folder}/work", f"{folder}/memory"):
                     _ensure_dir(action.target, plan.manifest.user, 0o750)  # the agent's own data
+                elif action.target == f"{folder}/work/{WORK_GIT}":
+                    _git_stub(action.target)
                 else:
                     _ensure_dir(action.target, "root")
             elif action.kind == "file" and action.target in generated:
@@ -1247,6 +1286,8 @@ trust.chmod(0o600)
             info = _safe_path(f"{self._folder(plan)}/{sub}").stat()
             if info.st_uid != account.pw_uid or stat.S_IMODE(info.st_mode) != 0o750:
                 raise ApplyError(f"agent {sub}/ ownership or mode mismatch")
+        if not _git_stub_matches(f"{self._folder(plan)}/work/{WORK_GIT}"):
+            raise ApplyError(f"work/{WORK_GIT} is not root's empty stub")
         for action in plan.actions:
             if action.kind == "service-user":
                 service = pwd.getpwnam(action.target)

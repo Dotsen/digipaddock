@@ -2,7 +2,7 @@ plan for agent boss
   user digi-boss, profile coordinator, model sonnet, sandbox coordinator-v1
   capabilities agent.nudge, board.coordinate, board.read, data.read, host.read, monitor.read, net.egress, servers.view, usage.read, worker.request
   capability install steps data.read:executor-user, host.read:executor-user, servers.view:executor-user, data.read:setup, host.read:setup, servers.view:setup, agent.nudge:wrappers, board.coordinate:wrappers, board.read:wrappers, data.read:wrappers, host.read:wrappers, monitor.read:wrappers, servers.view:wrappers, usage.read:wrappers, worker.request:wrappers, board.read:read-grants, agent.nudge:channels, board.coordinate:channels, board.read:channels, data.read:channels, host.read:channels, monitor.read:channels, servers.view:channels, worker.request:channels
-actions, in order: the board grant is deferred (step 42); every ACL and channel grant follows policy publication:
+actions, in order: the board grant is deferred (step 43); every ACL and channel grant follows policy publication:
   1. package bubblewrap: apt-get install; bwrap is missing
   2. package socat: apt-get install; socat is missing
   3. service-user digi-data: create: system user, no login shell, home /home/digi-data 0700
@@ -27,57 +27,58 @@ actions, in order: the board grant is deferred (step 42); every ACL and channel 
  22. dir /srv/digipaddock-agents/boss/work: digi-boss:digi-boss 0750
  23. file /srv/digipaddock-agents/boss/work/CLAUDE.local.md: root:root 0644 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 bytes=0
  24. file /srv/digipaddock-agents/boss/work/CLAUDE.md: root:root 0644 sha256=7a699afed5a4457b5f70acddc8349ba3e6a3d546d0653ae1458b9f78177ad75e bytes=101
- 25. link /usr/local/bin/kd-boss-board: -> /opt/digipaddock/common/bin/kd-boss-board
- 26. link /usr/local/bin/kd-data: -> /opt/digipaddock/common/bin/kd-data
- 27. link /usr/local/bin/kd-host-read: -> /opt/digipaddock/common/bin/kd-host-read
- 28. link /usr/local/bin/kd-monitor-read: -> /opt/digipaddock/common/bin/kd-monitor-read
- 29. link /usr/local/bin/kd-notes: -> /opt/digipaddock/common/bin/kd-notes
- 30. link /usr/local/bin/kd-nudge: -> /opt/digipaddock/common/bin/kd-nudge
- 31. link /usr/local/bin/kd-server-read: -> /opt/digipaddock/common/bin/kd-server-read
- 32. link /usr/local/bin/kd-task: -> /opt/digipaddock/common/bin/kd-task
- 33. link /usr/local/bin/kd-usage: -> /opt/digipaddock/common/bin/kd-usage
- 34. link /usr/local/bin/kd-worker: -> /opt/digipaddock/common/bin/kd-worker
- 35. trust /home/digi-boss/.claude.json: by digi-boss: hasTrustDialogAccepted for /srv/digipaddock-agents/boss and /srv/digipaddock-agents/boss/work
- 36. migrate /srv/digipaddock-agents/boss/memory/notes.md: by digi-boss, once: original to memory/legacy/, one-card entries to memory/tasks/, map memory/legacy/migration.md; session folders memory/tasks, memory/chats, work/tmp/cards, work/tmp/chats
- 37. file /etc/apparmor.d/bwrap: root:root 0644 sha256=cb4c604a3a3ef312a33bd0768511a5187a73c941b52d1ef9da0cbbb9f9eaa357 bytes=138
- 38. reload apparmor: host-wide: bwrap may create user namespaces for every user (accepted host risk for the sandbox, spec 5.2b)
- 39. setup /opt/digipaddock/common/install/data_read_setup.sh: data.read: install, check and disable as root with boss digi-boss
- 40. setup /opt/digipaddock/common/install/host_read_setup.sh: host.read: install, check and disable as root with boss digi-boss
- 41. setup /opt/digipaddock/common/install/server_read_setup.sh: servers.view: install, check and disable as root with boss digi-boss
- 42. board-grant /srv/digipaddock-agents/board/backlog: read: decided by kd.board_grant from the compiled acl; common/install/add_user.sh --grant applies it after policy publication
- 43. acl /srv/digipaddock-agents/board/backlog: u:digi-boss:rX,d:u:digi-boss:rX (by root, on the directory itself)
- 44. acl /srv/digipaddock-agents/board/backlog/**: directories u:digi-boss:rX,d:u:digi-boss:rX, files u:digi-boss:rX (only entries owned by digi, set by digi)
- 45. verify digi-boss: can write nothing in /srv/digipaddock-agents/board/backlog
- 46. file /etc/systemd/system/digipaddock-cap.target: root:root 0644 sha256=7a2a0be949ff4160f5209b95ba74de0fd3671f2ee981f9243055a254c0bfed78 bytes=103
- 47. file /etc/systemd/system/digipaddock-cap-boss-base.socket: root:root 0644 sha256=04d21bf95344a09afb3782f2ffc1ec44d03090f5aadafd44887ee428bf4083f1 bytes=306
- 48. file /etc/systemd/system/digipaddock-cap-boss-base@.service: root:root 0644 sha256=8a3dab67270113902802ac91a51ec845356193f4d7984013387138b49e9bc98f bytes=422
- 49. file /etc/systemd/system/digipaddock-cap-boss-data.socket: root:root 0644 sha256=2826189f41587e7080c76660686f6c6dadb7d99ee3ab0b1ef3736d131fe61358 bytes=306
- 50. file /etc/systemd/system/digipaddock-cap-boss-data@.service: root:root 0644 sha256=15b2731eb1253d8c4d0f71c5b71b433ca5dd7c17a63b63598ab63d13a3ff5338 bytes=427
- 51. file /etc/systemd/system/digipaddock-cap-boss-host.socket: root:root 0644 sha256=6a81f1e81edd71b64c19a41b114b6cea7f3514b6c5fd2e4c06bcf7c710e5d8d8 bytes=306
- 52. file /etc/systemd/system/digipaddock-cap-boss-host@.service: root:root 0644 sha256=1f30cb018a6264cfd69a5c0ad3fa2e0f64a8ab2a62cdb114b08d6c7ef40bd41c bytes=430
- 53. file /etc/systemd/system/digipaddock-cap-boss-self.socket: root:root 0644 sha256=4b770b04d6f6b8f4b4c5332d8dae2f988331b13a6768ddc00220264f1a55f551 bytes=301
- 54. file /etc/systemd/system/digipaddock-cap-boss-self@.service: root:root 0644 sha256=1ef8175cd5a5859d8192c8b107088ad39d7d7fcfbc916500cdc0ef9bc1a2aae3 bytes=427
- 55. file /etc/tmpfiles.d/digipaddock-cap-boss.conf: root:root 0644 sha256=e69ca5c3477439daed2a91c720217b71e9331f66924ebc1ef8cfef92f0c4cf18 bytes=335
- 56. dir /etc/digipaddock/agent-bin/boss: root:root 0755, only these links; first in the agent's PATH
- 57. link /etc/digipaddock/agent-bin/boss/kd-boss-board: -> /opt/digipaddock/common/bin/kd-cap
- 58. link /etc/digipaddock/agent-bin/boss/kd-data: -> /opt/digipaddock/common/bin/kd-cap
- 59. link /etc/digipaddock/agent-bin/boss/kd-host-read: -> /opt/digipaddock/common/bin/kd-cap
- 60. link /etc/digipaddock/agent-bin/boss/kd-monitor-read: -> /opt/digipaddock/common/bin/kd-cap
- 61. link /etc/digipaddock/agent-bin/boss/kd-notes: -> /opt/digipaddock/common/bin/kd-cap
- 62. link /etc/digipaddock/agent-bin/boss/kd-nudge: -> /opt/digipaddock/common/bin/kd-cap
- 63. link /etc/digipaddock/agent-bin/boss/kd-server-read: -> /opt/digipaddock/common/bin/kd-cap
- 64. link /etc/digipaddock/agent-bin/boss/kd-task: -> /opt/digipaddock/common/bin/kd-cap
- 65. link /etc/digipaddock/agent-bin/boss/kd-worker: -> /opt/digipaddock/common/bin/kd-cap
- 66. unit digipaddock-cap.target: enable
- 67. unit digipaddock-cap-boss-base.socket: enable and restart; each call runs common/bin/kd-cap-serve as digi
- 68. unit digipaddock-cap-boss-data.socket: enable and restart; each call runs common/bin/kd-cap-serve as digi-data
- 69. unit digipaddock-cap-boss-host.socket: enable and restart; each call runs common/bin/kd-cap-serve as digi-observe
- 70. unit digipaddock-cap-boss-self.socket: enable and restart; each call runs common/bin/kd-cap-serve as digi-boss
- 71. file /etc/digipaddock/cap/boss/base.json: root:root 0644, rendered with the uid of digi-boss after its creation
- 72. file /etc/digipaddock/cap/boss/data.json: root:root 0644, rendered with the uid of digi-boss after its creation
- 73. file /etc/digipaddock/cap/boss/host.json: root:root 0644, rendered with the uid of digi-boss after its creation
- 74. file /etc/digipaddock/cap/boss/self.json: root:root 0644, rendered with the uid of digi-boss after its creation
- 75. verify boss: installed files and grants match this plan; channels: grants files match the policy, sockets active; sudo -n -l -U digi-boss grants nothing, nor digi as digi-boss; sandbox preflight as digi-boss
+ 25. dir /srv/digipaddock-agents/boss/work/.git: root:root 0555, empty: the sandbox's denied path always exists (no repository for git)
+ 26. link /usr/local/bin/kd-boss-board: -> /opt/digipaddock/common/bin/kd-boss-board
+ 27. link /usr/local/bin/kd-data: -> /opt/digipaddock/common/bin/kd-data
+ 28. link /usr/local/bin/kd-host-read: -> /opt/digipaddock/common/bin/kd-host-read
+ 29. link /usr/local/bin/kd-monitor-read: -> /opt/digipaddock/common/bin/kd-monitor-read
+ 30. link /usr/local/bin/kd-notes: -> /opt/digipaddock/common/bin/kd-notes
+ 31. link /usr/local/bin/kd-nudge: -> /opt/digipaddock/common/bin/kd-nudge
+ 32. link /usr/local/bin/kd-server-read: -> /opt/digipaddock/common/bin/kd-server-read
+ 33. link /usr/local/bin/kd-task: -> /opt/digipaddock/common/bin/kd-task
+ 34. link /usr/local/bin/kd-usage: -> /opt/digipaddock/common/bin/kd-usage
+ 35. link /usr/local/bin/kd-worker: -> /opt/digipaddock/common/bin/kd-worker
+ 36. trust /home/digi-boss/.claude.json: by digi-boss: hasTrustDialogAccepted for /srv/digipaddock-agents/boss and /srv/digipaddock-agents/boss/work
+ 37. migrate /srv/digipaddock-agents/boss/memory/notes.md: by digi-boss, once: original to memory/legacy/, one-card entries to memory/tasks/, map memory/legacy/migration.md; session folders memory/tasks, memory/chats, work/tmp/cards, work/tmp/chats
+ 38. file /etc/apparmor.d/bwrap: root:root 0644 sha256=cb4c604a3a3ef312a33bd0768511a5187a73c941b52d1ef9da0cbbb9f9eaa357 bytes=138
+ 39. reload apparmor: host-wide: bwrap may create user namespaces for every user (accepted host risk for the sandbox, spec 5.2b)
+ 40. setup /opt/digipaddock/common/install/data_read_setup.sh: data.read: install, check and disable as root with boss digi-boss
+ 41. setup /opt/digipaddock/common/install/host_read_setup.sh: host.read: install, check and disable as root with boss digi-boss
+ 42. setup /opt/digipaddock/common/install/server_read_setup.sh: servers.view: install, check and disable as root with boss digi-boss
+ 43. board-grant /srv/digipaddock-agents/board/backlog: read: decided by kd.board_grant from the compiled acl; common/install/add_user.sh --grant applies it after policy publication
+ 44. acl /srv/digipaddock-agents/board/backlog: u:digi-boss:rX,d:u:digi-boss:rX (by root, on the directory itself)
+ 45. acl /srv/digipaddock-agents/board/backlog/**: directories u:digi-boss:rX,d:u:digi-boss:rX, files u:digi-boss:rX (only entries owned by digi, set by digi)
+ 46. verify digi-boss: can write nothing in /srv/digipaddock-agents/board/backlog
+ 47. file /etc/systemd/system/digipaddock-cap.target: root:root 0644 sha256=7a2a0be949ff4160f5209b95ba74de0fd3671f2ee981f9243055a254c0bfed78 bytes=103
+ 48. file /etc/systemd/system/digipaddock-cap-boss-base.socket: root:root 0644 sha256=04d21bf95344a09afb3782f2ffc1ec44d03090f5aadafd44887ee428bf4083f1 bytes=306
+ 49. file /etc/systemd/system/digipaddock-cap-boss-base@.service: root:root 0644 sha256=8a3dab67270113902802ac91a51ec845356193f4d7984013387138b49e9bc98f bytes=422
+ 50. file /etc/systemd/system/digipaddock-cap-boss-data.socket: root:root 0644 sha256=2826189f41587e7080c76660686f6c6dadb7d99ee3ab0b1ef3736d131fe61358 bytes=306
+ 51. file /etc/systemd/system/digipaddock-cap-boss-data@.service: root:root 0644 sha256=15b2731eb1253d8c4d0f71c5b71b433ca5dd7c17a63b63598ab63d13a3ff5338 bytes=427
+ 52. file /etc/systemd/system/digipaddock-cap-boss-host.socket: root:root 0644 sha256=6a81f1e81edd71b64c19a41b114b6cea7f3514b6c5fd2e4c06bcf7c710e5d8d8 bytes=306
+ 53. file /etc/systemd/system/digipaddock-cap-boss-host@.service: root:root 0644 sha256=1f30cb018a6264cfd69a5c0ad3fa2e0f64a8ab2a62cdb114b08d6c7ef40bd41c bytes=430
+ 54. file /etc/systemd/system/digipaddock-cap-boss-self.socket: root:root 0644 sha256=4b770b04d6f6b8f4b4c5332d8dae2f988331b13a6768ddc00220264f1a55f551 bytes=301
+ 55. file /etc/systemd/system/digipaddock-cap-boss-self@.service: root:root 0644 sha256=1ef8175cd5a5859d8192c8b107088ad39d7d7fcfbc916500cdc0ef9bc1a2aae3 bytes=427
+ 56. file /etc/tmpfiles.d/digipaddock-cap-boss.conf: root:root 0644 sha256=e69ca5c3477439daed2a91c720217b71e9331f66924ebc1ef8cfef92f0c4cf18 bytes=335
+ 57. dir /etc/digipaddock/agent-bin/boss: root:root 0755, only these links; first in the agent's PATH
+ 58. link /etc/digipaddock/agent-bin/boss/kd-boss-board: -> /opt/digipaddock/common/bin/kd-cap
+ 59. link /etc/digipaddock/agent-bin/boss/kd-data: -> /opt/digipaddock/common/bin/kd-cap
+ 60. link /etc/digipaddock/agent-bin/boss/kd-host-read: -> /opt/digipaddock/common/bin/kd-cap
+ 61. link /etc/digipaddock/agent-bin/boss/kd-monitor-read: -> /opt/digipaddock/common/bin/kd-cap
+ 62. link /etc/digipaddock/agent-bin/boss/kd-notes: -> /opt/digipaddock/common/bin/kd-cap
+ 63. link /etc/digipaddock/agent-bin/boss/kd-nudge: -> /opt/digipaddock/common/bin/kd-cap
+ 64. link /etc/digipaddock/agent-bin/boss/kd-server-read: -> /opt/digipaddock/common/bin/kd-cap
+ 65. link /etc/digipaddock/agent-bin/boss/kd-task: -> /opt/digipaddock/common/bin/kd-cap
+ 66. link /etc/digipaddock/agent-bin/boss/kd-worker: -> /opt/digipaddock/common/bin/kd-cap
+ 67. unit digipaddock-cap.target: enable
+ 68. unit digipaddock-cap-boss-base.socket: enable and restart; each call runs common/bin/kd-cap-serve as digi
+ 69. unit digipaddock-cap-boss-data.socket: enable and restart; each call runs common/bin/kd-cap-serve as digi-data
+ 70. unit digipaddock-cap-boss-host.socket: enable and restart; each call runs common/bin/kd-cap-serve as digi-observe
+ 71. unit digipaddock-cap-boss-self.socket: enable and restart; each call runs common/bin/kd-cap-serve as digi-boss
+ 72. file /etc/digipaddock/cap/boss/base.json: root:root 0644, rendered with the uid of digi-boss after its creation
+ 73. file /etc/digipaddock/cap/boss/data.json: root:root 0644, rendered with the uid of digi-boss after its creation
+ 74. file /etc/digipaddock/cap/boss/host.json: root:root 0644, rendered with the uid of digi-boss after its creation
+ 75. file /etc/digipaddock/cap/boss/self.json: root:root 0644, rendered with the uid of digi-boss after its creation
+ 76. verify boss: installed files and grants match this plan; channels: grants files match the policy, sockets active; sudo -n -l -U digi-boss grants nothing, nor digi as digi-boss; sandbox preflight as digi-boss
 files in full:
 --- /srv/digipaddock-agents/boss/.claude/policy.json (root:root 0644)
 {

@@ -58,6 +58,8 @@ from kd.manifest import (
 )
 from kd.policy import (
     HOME_ROOT,
+    WORK_GIT,
+    WORK_GIT_STUB_MODE,
     WORK_PLACEHOLDERS,
     PolicyError,
     compile_policy,
@@ -844,6 +846,7 @@ def _agent_paths(folder: str) -> tuple[tuple[str, str], ...]:
         (f"{folder}/playbooks/skill", "dir"),
         (f"{folder}/work", "dir"),
         *((f"{folder}/work/{item}", "file") for item in WORK_PLACEHOLDERS),
+        (f"{folder}/work/{WORK_GIT}", "dir"),
     )
 
 
@@ -1202,6 +1205,11 @@ def _assemble(
     for item in WORK_PLACEHOLDERS:
         text = placeholder if item == "CLAUDE.md" else ""
         plan.file(f"{folder}/work/{item}", "root:root", "0644", text.encode("utf-8"))
+    plan.add(
+        "dir",
+        f"{folder}/work/{WORK_GIT}",
+        f"root:root {WORK_GIT_STUB_MODE:04o}, empty: the sandbox's denied path always exists (no repository for git)",
+    )
 
     for link, target, present in facts.links:
         plan.add("link", link, f"-> {target}" + (" (present)" if present else ""))

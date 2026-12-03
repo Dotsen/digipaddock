@@ -180,6 +180,88 @@ def test_acl_checker_uses_effective_permissions() -> None:
     assert match("user::rw-\n", "digi-boss", "none", directory=False)
 
 
+# --- work/.git: root's empty stub (KD-9541) ----------------------------------------------
+
+
+@pytest.fixture
+def stub_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The test's own user stands in for root: the stub's owner check and chown take it."""
+    monkeypatch.setattr(install_apply, "_STUB_OWNER", (os.getuid(), os.getgid()))
+
+
+def _work(tmp_path: Path) -> Path:
+    work = tmp_path / "work"
+    work.mkdir()
+    return work / ".git"
+
+
+def _make_stub(path: Path) -> None:
+    install_apply._git_stub(str(path))
+    assert install_apply._git_stub_matches(str(path))
+
+
+def test_the_stub_is_made_empty_and_unwritable(tmp_path: Path, stub_owner: None) -> None:
+    stub = _work(tmp_path)
+    _make_stub(stub)
+    assert stub.is_dir() and stat.S_IMODE(stub.stat().st_mode) == 0o555
+    _make_stub(stub)  # a second install changes nothing
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o700])
+def test_an_empty_directory_is_taken_over(tmp_path: Path, stub_owner: None, mode: int) -> None:
+    stub = _work(tmp_path)
+    stub.mkdir(mode=mode)
+    _make_stub(stub)
+
+
+def test_the_sandboxs_stale_mount_point_gives_way_to_the_stub(tmp_path: Path, stub_owner: None) -> None:
+    stub = _work(tmp_path)
+    stub.touch()
+    stub.chmod(0o444)
+    _make_stub(stub)
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        lambda p: (p.mkdir(), (p / "config").write_text("[core]\n")),
+        lambda p: p.write_text("gitdir: ../elsewhere\n"),
+        lambda p: (p.touch(), p.chmod(0o644)),  # empty, but the agent's writable file: not a mount point
+        lambda p: p.symlink_to(p.parent),
+    ],
+    ids=["a repository", "a gitfile", "a writable empty file", "a symlink"],
+)
+def test_anything_else_at_work_git_refuses_the_install(tmp_path: Path, stub_owner: None, plant) -> None:
+    stub = _work(tmp_path)
+    plant(stub)
+    with pytest.raises(ApplyError):
+        install_apply._git_stub(str(stub))
+    assert not install_apply._git_stub_matches(str(stub))
+    assert stub.is_symlink() or stub.exists()  # left as it was, for a person to look at
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda p: p.rmdir(),
+        lambda p: p.chmod(0o755),
+        lambda p: (p.chmod(0o755), (p / "HEAD").write_text("ref: x\n"), p.chmod(0o555)),
+    ],
+    ids=["absent", "writable", "not empty"],
+)
+def test_verify_wants_the_stub(tmp_path: Path, stub_owner: None, spoil) -> None:
+    stub = _work(tmp_path)
+    _make_stub(stub)
+    spoil(stub)
+    assert not install_apply._git_stub_matches(str(stub))
+
+
+def test_the_stub_of_another_owner_does_not_match(tmp_path: Path) -> None:
+    stub = _work(tmp_path)
+    stub.mkdir(mode=0o555)
+    assert os.getuid() == 0 or not install_apply._git_stub_matches(str(stub))
+
+
 # --- descriptor-safe ACL changes (Linux) ----------------------------------------------------
 
 

@@ -482,10 +482,25 @@ def _check_work(fs: Filesystem, work: str, uid: int) -> None:
         runtime = _runtime_only if kind == "dir" else _mount_point
         if not runtime(fs, path, uid):
             raise LaunchError(f"{path} must be absent or root's")
-    # No .git of any kind or owner — directory, gitfile or link; only the sandbox's mount point for the denied path.
+    # No repository of any kind or owner — directory, gitfile or link; only the install's empty root stub (KD-9541)
+    # or, before it, the sandbox's mount point for the denied path.
     path = f"{work}/{WORK_GIT}"
-    if fs.node(path) is not None and not _mount_point(fs, path, uid):
-        raise LaunchError(f"{path} must be absent: no repository at the top of work/ (clones live in work/<Repo>/)")
+    if fs.node(path) is not None and not _git_stub(fs, path) and not _mount_point(fs, path, uid):
+        raise LaunchError(
+            f"{path} must be root's empty stub or absent: no repository at the top of work/ (clones live in work/<Repo>/)"
+        )
+
+
+def _git_stub(fs: Filesystem, path: str) -> bool:
+    """The empty directory root keeps at work/.git, writable by nobody: git passes it by to the parent."""
+    node = fs.node(path)
+    return (
+        node is not None
+        and node.kind == "dir"
+        and node.uid == ROOT_UID
+        and not node.mode & 0o222
+        and not fs.names(path)
+    )
 
 
 def _mount_point(fs: Filesystem, path: str, uid: int) -> bool:

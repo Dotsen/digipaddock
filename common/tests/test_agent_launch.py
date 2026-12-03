@@ -115,6 +115,7 @@ def installed(name: str, policy: bytes) -> FakeFS:
     fs.nodes[f"{folder}/work"] = Node("dir", AGENT_UID, 0o755)
     for item in ("CLAUDE.md", "CLAUDE.local.md"):
         fs.nodes[f"{folder}/work/{item}"] = Node("file", 0, 0o644)
+    fs.nodes[f"{folder}/work/.git"] = Node("dir", 0, 0o555)  # root's empty stub (KD-9541)
     return fs
 
 
@@ -462,16 +463,31 @@ FS_REFUSALS = [
         ".mcp.json must be absent",
     ),
     # KD-9482: a repository at work/'s top is the one Claude Code's own git finds for its cwd, outside the sandbox
-    ("work .git the agent's repository", _put(WORK_GIT, AGENT_DIR), ".git must be absent"),
-    ("work .git root's directory", _put(WORK_GIT, ROOT_DIR), ".git must be absent"),
-    ("work .git a symlink", _put(WORK_GIT, Node("link", AGENT_UID, 0o777)), ".git must be absent"),
+    ("work .git the agent's repository", _put(WORK_GIT, AGENT_DIR), ".git must be root's empty stub or absent"),
+    (
+        "work .git the agent's empty read-only directory",
+        _put(WORK_GIT, Node("dir", AGENT_UID, 0o555)),
+        ".git must be root's empty stub",
+    ),
+    ("work .git root's writable directory", _put(WORK_GIT, ROOT_DIR), ".git must be root's empty stub"),
+    (
+        "work .git root's stub with content",
+        lambda fs: (
+            _put(WORK_GIT, Node("dir", 0, 0o555))(fs),
+            _put(f"{WORK_GIT}/config", ROOT_FILE)(fs),
+        ),
+        ".git must be root's empty stub",
+    ),
+    ("work .git a symlink", _put(WORK_GIT, Node("link", AGENT_UID, 0o777)), ".git must be root's empty stub"),
+    ("work .git root's symlink", _put(WORK_GIT, Node("link", 0, 0o777)), ".git must be root's empty stub"),
+    ("work .git root's empty file", _put(WORK_GIT, Node("file", 0, 0o444)), ".git must be root's empty stub"),
     (
         "work .git a gitfile",
         lambda fs: (
             _put(WORK_GIT, Node("file", AGENT_UID, 0o444))(fs),
             fs.data.__setitem__(WORK_GIT, b"gitdir: ../elsewhere\n"),
         ),
-        ".git must be absent",
+        ".git must be root's empty stub",
     ),
 ]
 
@@ -516,6 +532,18 @@ def test_sandbox_mount_points_in_work_are_accepted(policies, registry):
         _put(f"{WORK_CLAUDE}/{name}", Node("file", AGENT_UID, 0o444))(fs)
     _put(WORK_MCP, Node("file", AGENT_UID, 0o444))(fs)
     _put(WORK_GIT, Node("file", AGENT_UID, 0o444))(fs)  # the policy's denied work/.git; git takes it for no repository
+    assert _plan("boss", b"", registry, fs=fs).model == "sonnet"
+
+
+@pytest.mark.parametrize(
+    "node",
+    [None, Node("dir", 0, 0o555), Node("dir", 0, 0o500), Node("file", AGENT_UID, 0o444)],
+    ids=["absent", "root's stub", "root's stub 0500", "the sandbox's mount point"],
+)
+def test_work_git_may_be_the_stub_or_the_sandbox_mount_point(policies, registry, node):
+    """KD-9541: the install's empty root directory, or before it the sandbox's empty read-only file of a command."""
+    fs = installed("boss", render_policy(policies["boss"]))
+    _put(WORK_GIT, node)(fs)
     assert _plan("boss", b"", registry, fs=fs).model == "sonnet"
 
 

@@ -340,6 +340,39 @@ def test_the_agents_data_is_closed_to_other_users(host: Host) -> None:
     assert "0755" not in [line for line in text.splitlines() if "/boss/work" in line or "/boss/memory" in line]
 
 
+# Denied paths in an agent's folder the install's dir and file steps do not make, and why that is safe.
+DENIED_MADE_ELSEWHERE = {
+    "memory/legacy": "the install's notes split (migrate step) makes it as the agent's user",
+}
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in POLICY_AGENTS.iterdir()))
+def test_every_path_denied_in_the_agents_folder_exists_after_the_install(host: Host, name: str) -> None:
+    """KD-9541: the sandbox makes a temporary mount point for a denied path that does not exist, for each command,
+    and removes it after; a parallel command of the same agent mounts it and fails (bwrap: Can't find source path).
+    So the install makes every denied path inside the folder, or this list says why it need not."""
+    plan = host.plan(name)
+    folder = f"{AGENTS_ROOT}/{name}"
+    made = {a.target for a in plan.actions if a.kind in ("dir", "file")}
+    denied = plan.policy["launch_settings"]["sandbox"]["filesystem"]["denyWrite"]
+    missing = [
+        path
+        for path in denied
+        if path.startswith(f"{folder}/")
+        and path not in made
+        and path[len(folder) + 1 :] not in DENIED_MADE_ELSEWHERE
+    ]
+    assert not missing, f"make them in the install (kd.install_plan) or list them in DENIED_MADE_ELSEWHERE: {missing}"
+
+
+def test_work_git_is_roots_empty_stub(host: Host) -> None:
+    text = render_plan(host.plan())
+    assert (
+        "dir /srv/digipaddock-agents/boss/work/.git: root:root 0555, empty: the sandbox's denied path always exists"
+        in text
+    )
+
+
 def test_analyst_plan_installs_repo_read_without_a_guard(host: Host) -> None:
     # setup script, kd-repo link and the checkouts ACL; no capability sudoers, no guard hook, no git.
     text = render_plan(host.plan("analyst"))

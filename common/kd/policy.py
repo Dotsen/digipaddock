@@ -189,7 +189,11 @@ AGENT_DIR_EDIT_DENY = (
 )
 # A repository at work/'s top would be the one git finds for the session's cwd, and Claude Code runs git there outside
 # the sandbox (kd.launch refuses a launch while there is one). Clones live a level below, work/<Repo>/.git.
+# The install keeps an empty root directory there (KD-9541): a denied path that does not exist gets a temporary mount
+# point from the sandbox for each command, which a parallel command of the same agent mounts and finds removed; git
+# passes an empty .git directory by to the parent, as if it were absent.
 WORK_GIT = ".git"
+WORK_GIT_STUB_MODE = 0o555
 # A folder's CLAUDE.md under work/: a developer's clones (work/<Repo>/…) keep their tracked CLAUDE.md editable for a
 # pull request, so the holder of git.develop is denied it in its temp folder only, which holds no clone.
 WORK_INSTRUCTIONS = "work/**/CLAUDE.md"
