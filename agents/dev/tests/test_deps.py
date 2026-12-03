@@ -199,6 +199,59 @@ def test_composer_packages_land_in_vendor_whatever_the_project_configures(
     )
 
 
+def web_tree(work, ignore="node_modules/\n"):
+    """A project whose npm lock lives in its web front, as digipaddock's common/cabinet/web."""
+    path = tree(work, "Platform.KD-14", locks=(), ignore=ignore)
+    web = path / "common" / "cabinet" / "web"
+    web.mkdir(parents=True)
+    (web / "package-lock.json").write_text("{}", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(path), "add", "common/cabinet/web/package-lock.json"],
+        check=True,
+    )
+    return path
+
+
+def test_a_lock_git_tracks_below_the_root_installs_in_its_folder(work):
+    path = web_tree(work)
+    steps = deps.plan(str(path), str(work))
+    assert [(s.lock, s.folder, s.where, s.argv) for s in steps] == [
+        (
+            "common/cabinet/web/package-lock.json",
+            "common/cabinet/web/node_modules",
+            "common/cabinet/web",
+            NPM,
+        )
+    ]
+    code, calls, out, err = run_main(["install"], path, work)
+    assert (code, err) == (0, "")
+    assert [(c, cwd) for c, cwd, _ in calls] == [
+        (NPM, str(path / "common" / "cabinet" / "web"))
+    ]
+    assert "common/cabinet/web/package-lock.json" in out
+
+
+def test_a_nested_dependency_folder_git_does_not_ignore_is_refused(work):
+    with pytest.raises(deps.Refused, match=r"common/cabinet/web/node_modules"):
+        deps.plan(str(web_tree(work, ignore="vendor/\n/node_modules/\n")), str(work))
+
+
+def test_an_untracked_nested_lock_or_one_inside_a_dependency_folder_is_not_planned(
+    work,
+):
+    path = tree(work, locks=("composer.lock",))
+    (path / "loose").mkdir()
+    (path / "loose" / "package-lock.json").write_text("{}", encoding="utf-8")
+    inner = path / "web" / "node_modules" / "pkg"
+    inner.mkdir(parents=True)
+    (inner / "package-lock.json").write_text("{}", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(path), "add", "-f", "web/node_modules/pkg/package-lock.json"],
+        check=True,
+    )
+    assert [s.lock for s in deps.plan(str(path), str(work))] == ["composer.lock"]
+
+
 def test_a_dependency_folder_already_tracked_is_refused(work):
     path = tree(work)
     (path / "vendor").mkdir()

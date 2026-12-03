@@ -289,6 +289,8 @@ ROOT_UNITS = {  # units that run as root on purpose
     "digipaddock-mirror.service",  # root's forge read key and the GitHub push key
     # the repo user's forge read key and the cabinet's card.create; its download and scans are child units of ci
     "digipaddock-vulnscan.service",
+    # the repo user's forge read key and the cabinet's root devcheck.main (KD-9573); the check runs in dev.check
+    "digipaddock-devcheck-main.service",
     # reads every card through the socket; each deletion runs as the agent's own user (runuser)
     "digipaddock-card-cleanup.service",
 }

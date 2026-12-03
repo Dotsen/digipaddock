@@ -18,11 +18,13 @@ import hashlib
 import json
 import re
 import secrets
+from datetime import datetime, timedelta, timezone
 from typing import List, Mapping, Optional
 
+from kd import clock
 from kd import contours as contour_file
 from kd import worker_board
-from kd.cabinet import api, notices, operations, prs_api
+from kd.cabinet import api, i18n, notices, operations, prs_api, store
 
 KIND = "dev.check"
 CLASSES = ("passed", "checks_failed", "environment_not_ready", "dependency_update_required", "external_unavailable",
@@ -48,6 +50,16 @@ ORDER = "devcheck.publish:"
 ACTIVE_SQL = "(state='running' OR (state='pending' AND phase='delivered'))"
 # a check that ended with nobody to act on it says so quietly; a contour in maintenance is the owner's at once
 _QUIET = ("passed", "superseded", "cancelled")
+# a branch's check (KD-9573): the target's head itself, no PR (``mode: branch``)
+MAIN_STATE = "devcheck.main:"  # + project: its target's verdict (``main_state``)
+MAIN_FIELDS = frozenset({"op", "project", "repo", "head", "target", "profiles", "contour", "timeout_s", "set"})
+MAIN_VERDICTS = ("passed", "checks_failed", "dependency_update_required")  # said of the code: asked again in a day
+MAIN_DAY_S = 86400
+MAIN_RETRY_S = 1800  # the contour, Forgejo or the host was in the way: the same head asked again after this
+SUBJECT_MAX = 200
+MAIN_ASSIGNEE = "@dev"  # the developer agent type: a red branch is code work in any project
+SYSTEM_ACTOR = "system:devcheck"
+_STEP_FAILED = re.compile(r"^== ([a-z ]{1,30}) failed \(exit -?[0-9]+\)$", re.M)  # devcheck_steps' line
 
 
 def _invalid(message):
@@ -225,14 +237,19 @@ def request(ctx, req: Mapping) -> dict:
             _link(s, joined[-1], record.id, requester)
             return {"operation": operations.view(joined[-1]), "created": False,
                     "publish": _keep_order(s, joined[-1], agent, order)}
-        if len(family) >= ATTEMPTS:
-            raise _refused(f"{len(family)} attempts of this check ended red: fix the code and push a new head")
+        # a red end on top of a red target (its head held the red commit) is the target's, not an attempt of the PR
+        spent = [op for op in family if not _on_red_main(op)]
+        if len(spent) >= ATTEMPTS:
+            raise _refused(f"{len(spent)} attempts of this check ended red: fix the code and push a new head")
         key = base if not family else f"{base}:{len(family) + 1}"
         for older in _checks(s, "state IN ('pending','running') AND json_extract(params,'$.repo')=?"
                                 " AND json_extract(params,'$.pr')=? AND json_extract(params,'$.head')!=?",
                              (fields["repo"], fields["pr"], fields["head"])):
             _stop(ctx, older, "superseded")
         params = {k: v for k, v in fields.items() if k != "agent"}  # the card: the runner's status links to it
+        red = red_main(s, fields["project"], fields["target"])
+        if red is not None:  # the runner says whether the PR's head holds the red commit
+            params["red_main"] = red["head"]
         sha = operations.payload_sha(KIND, record.id, [], revision, params)
         now, operation_id = s._clock(), secrets.token_hex(16)
         s._conn.execute(
@@ -256,6 +273,8 @@ def in_flight(s, contour: str) -> List[dict]:
 def next_due(s, contour: str, now: str) -> Optional[dict]:
     found = _checks(s, "state='pending' AND phase='' AND next_try<=? AND json_extract(params,'$.contour')=?",
                     (now, contour))
+    # a branch's head first: a red target blocks merges and spoils every PR's check until it is known
+    found.sort(key=lambda op: not is_branch(op))
     return found[0] if found else None
 
 
@@ -380,6 +399,15 @@ def report_item(ctx, item: Mapping) -> None:
     maintenance = operations._reason(item.get("maintenance"))
     if maintenance:
         result["maintenance"] = maintenance
+    subject, on_red = item.get("subject"), item.get("on_red_main")
+    if subject is not None:  # a branch's head: its commit's subject (masked by the runner)
+        if not isinstance(subject, str):
+            raise _invalid("subject is text")
+        result["subject"] = subject[:SUBJECT_MAX]
+    if on_red is not None:  # a PR's check on a red target: whether its head held the red commit
+        if not isinstance(on_red, bool):
+            raise _invalid("on_red_main is true or false")
+        result["on_red_main"] = on_red
     if op["state"] in operations.FINAL:
         return
     if state == "running":
@@ -389,6 +417,12 @@ def report_item(ctx, item: Mapping) -> None:
                               phase="checking")
         return
     finish(ctx, op, cls, result)
+
+
+def _on_red_main(op: Mapping) -> bool:
+    """A PR's red check whose head held the commit its target was red on."""
+    result = op.get("result") or {}
+    return op["state"] == "failed" and result.get("class") == "checks_failed" and result.get("on_red_main") is True
 
 
 def _fence(text: str) -> str:
@@ -425,7 +459,18 @@ def finish(ctx, op: Mapping, cls: str, result: Mapping) -> dict:
         reason = maintenance or result.get("reason") or (
             params.get("cancel") if cls in ("cancelled", "superseded") else "") or "-"
         level ="critical" if maintenance else "info" if cls in _QUIET else "warn"
-        notices.post_in_tx(s, source=SOURCE, level=level, key=f"notice.devcheck.{cls}", card=done["card"], params={
+        if is_branch(done):
+            if maintenance:  # the contour's maintenance is the owner's at once, whatever was checked
+                notices.post_in_tx(s, source=SOURCE, level=level, key="notice.devcheck.main_retry",
+                                   card=done["card"], params=_main_params(done, result, reason))
+            else:
+                _main_end(s, done, cls, result)
+            return done
+        key = f"notice.devcheck.{cls}"
+        red = red_main(s, params["project"], params["target"]) if _on_red_main(done) else None
+        if red is not None:  # the target's red, not the PR's: no attempt spent, the target's card named
+            key, reason = "notice.devcheck.checks_failed_red_main", red.get("card") or "-"
+        notices.post_in_tx(s, source=SOURCE, level=level, key=key, card=done["card"], params={
             "pr": str(params["pr"]), "repo": params["repo"], "project": params["project"],
             "head": params["head"][:7], "profiles": ",".join(params["profiles"]), "contour": params["contour"],
             "failed": ",".join(p["profile"] for p in profiles if p["status"] != "success") or "-",
@@ -456,6 +501,193 @@ def _publish_ordered(ctx, op: Mapping, ordered: Mapping) -> None:
         waits.follow(s, card, "operation", op["id"], "council", council["id"])
     elif decision is not None and decision["state"] == "open":
         waits.follow(s, card, "operation", op["id"], "decision", decision["id"])
+
+
+# --- a branch's check (KD-9573) ---------------------------------------------------------------
+def is_branch(op: Mapping) -> bool:
+    return op["params"].get("mode") == "branch"
+
+
+def main_state(s, project: str) -> dict:
+    """The target branch's verdict of a project: ``seen`` — the newest head asked for; ``state`` red | green on
+    ``head`` (red: the merge block, ``card`` — its open card, ``step`` — what failed)."""
+    found = s.get_state(MAIN_STATE + project)
+    return dict(found) if isinstance(found, Mapping) else {}
+
+
+def red_main(s, project: str, target: str) -> Optional[dict]:
+    """The project's target red now: its state, else None."""
+    state = main_state(s, project)
+    return state if state.get("state") == "red" and state.get("target") == target else None
+
+
+def _ago(now: str, seconds: int) -> str:
+    moment = datetime.strptime(now, clock.ISO).replace(tzinfo=timezone.utc)
+    return clock.iso(moment - timedelta(seconds=seconds))
+
+
+def _open_card(s, card: str):
+    if not card:
+        return None
+    try:
+        record = s.card(card)
+    except store.NotFound:
+        return None
+    return None if record.terminal else record
+
+
+def _main_fields(req: Mapping) -> dict:
+    extra = set(req) - MAIN_FIELDS
+    if extra:
+        raise _invalid(f"unknown field: {', '.join(sorted(extra))}")
+    # the same rules as a PR's check for what both have; the PR's own fields stand in for the check
+    fields = _fields({**{k: v for k, v in req.items() if k != "op"}, "card": "KD-1", "agent": "root", "pr": 1,
+                      "base_sha": req.get("head")})
+    return {k: fields[k] for k in ("project", "repo", "head", "target", "profiles", "contour", "timeout_s", "set")}
+
+
+def _branch_checks(s, project: str) -> List[dict]:
+    return _checks(s, "json_extract(params,'$.mode')='branch' AND json_extract(params,'$.project')=?", (project,))
+
+
+def main_request(ctx, req: Mapping, requester: str) -> dict:
+    """A check of the target branch's head (``devcheck.main``): root's timer every few minutes, the forge executor
+    right after a merge. The head asked before is not asked again while its check runs, for a day after a verdict
+    (``passed``, ``checks_failed``, ``dependency_update_required``) and for ``MAIN_RETRY_S`` after an end that
+    says nothing of the code (the contour, Forgejo, the host): those are asked again and never paint the branch. A
+    newer head supersedes the older head's running check. ``{"operation": view | None, "created": bool}``."""
+    fields = _main_fields(req)
+    contour = ctx.contours().get(fields["contour"])
+    if contour is None or fields["project"] not in contour.components:
+        raise _refused(f"{fields['project']} is not in the contour {fields['contour']}")
+    outside = sorted(set(fields["set"]) - set(contour.components))
+    if outside:
+        raise _refused(f"{', '.join(outside)} not in the contour {contour.name}")
+    s, project, head = ctx.store, fields["project"], fields["head"]
+    revision = operations.deployed(ctx)
+    with s.transaction():
+        health = contour_row(s, contour.name)
+        if health["state"] == "maintenance":
+            raise _refused(f"environment_not_ready: the contour {contour.name} is in maintenance since "
+                           f"{health['since']}: {health['reason']}")
+        found = _branch_checks(s, project)
+        for op in found:
+            if op["state"] in ("pending", "running") and op["params"]["head"] != head:
+                _stop(ctx, op, "superseded")
+        same = [op for op in found if op["params"]["head"] == head]
+        state = main_state(s, project)
+        state.update(seen=head, target=fields["target"])
+        s._put_state(MAIN_STATE + project, state)
+        if same:
+            last, now = same[-1], s._clock()
+            if last["state"] in ("pending", "running"):
+                return {"operation": operations.view(last), "created": False}
+            cls = (last["result"] or {}).get("class") or ("passed" if last["state"] == "succeeded" else last["error"])
+            wait = MAIN_DAY_S if cls in MAIN_VERDICTS else MAIN_RETRY_S
+            if last["updated"] > _ago(now, wait):
+                return {"operation": operations.view(last), "created": False}
+        card = _open_card(s, state.get("card", "")) if state.get("state") == "red" else None
+        params = {**fields, "mode": "branch", "card": card.id if card else "", "pr": 0, "base_sha": head}
+        key = f"devcheck-main:{project}:{head[:12]}:{len(same) + 1}"
+        sha = operations.payload_sha(KIND, params["card"], [], revision, params)
+        now, operation_id = s._clock(), secrets.token_hex(16)
+        s._conn.execute(
+            "INSERT INTO operations (id, key, kind, card, requested_by, agents, params, revision, grant_id,"
+            " payload_sha, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (operation_id, key, KIND, params["card"], requester, "[]", json.dumps(params, sort_keys=True), revision,
+             "", sha, now, now))
+        operations._remember(s, key, operation_id, params["card"], requester, sha)
+        op = operations.row(s, operation_id)
+        operations._event(s, requester, "operation.queued", op, key=key, contour=contour.name, head=head,
+                          target=fields["target"])
+        return {"operation": operations.view(op), "created": True}
+
+
+def _failed_step(result: Mapping) -> str:
+    found = _STEP_FAILED.findall(result.get("error_short") or "")
+    if found:
+        return found[-1]
+    return ",".join(p["profile"] for p in result.get("profiles") or [] if p["status"] != "success") or "-"
+
+
+def _main_card(s, op: Mapping, result: Mapping, step: str):
+    """The red branch's one card: in Inbox for the developer, what the owner reads to let it into work."""
+    p, lang = op["params"], _language()
+    values = {"project": p["project"], "target": p["target"], "head": p["head"], "short": p["head"][:7],
+              "step": step, "subject": result.get("subject") or "-", "log": result.get("log") or "-",
+              "tail": _fence(result.get("error_short") or ""), "operation": op["id"][:12]}
+    return s.create_card({
+        "title": i18n.t(lang, "devcheck.main.card.title", **values)[:store.TITLE_MAX],
+        "project": p["project"],
+        "status": "Inbox",
+        "assignee": MAIN_ASSIGNEE,
+        "created_by": SYSTEM_ACTOR,
+        "description": i18n.t(lang, "devcheck.main.card.description", **values),
+    }, actor=SYSTEM_ACTOR)
+
+
+def _main_params(op: Mapping, result: Mapping, reason: str) -> dict:
+    p = op["params"]
+    return {"project": p["project"], "target": p["target"], "head": p["head"][:7], "operation": op["id"][:12],
+            "log": result.get("log") or "-", "tail": _fence(result.get("error_short") or ""), "reason": reason,
+            "subject": result.get("subject") or "-", "step": _failed_step(result)}
+
+
+def _main_end(s, op: Mapping, cls: str, result: Mapping) -> None:
+    """A branch's check ended (inside ``finish``): only the newest head asked decides the branch. Red is a failed
+    step alone: the branch's state, its one open card (made now, or the open one — a repeat goes into its
+    thread). Green of the newest head lifts the block. Anything else is asked again and paints nothing."""
+    p = op["params"]
+    state = main_state(s, p["project"])
+    card = _open_card(s, state.get("card", "")) if state.get("state") == "red" else None
+    params = _main_params(op, result, cls)
+    if p["head"] != state.get("seen"):
+        return  # an older head: the newer one's check decides
+    now = s._clock()
+    if cls == "checks_failed":
+        step = _failed_step(result)
+        made = card is None
+        if made:
+            card = _main_card(s, op, result, step)
+        state.update(state="red", head=p["head"], card=card.id, step=step, check=op["id"], since=now)
+        s._put_state(MAIN_STATE + p["project"], state)
+        if not made:  # a repeat: into the open card's thread (the new card's description says it all)
+            notices.post_in_tx(s, source=SOURCE, level="warn", key="notice.devcheck.main_red", card=card.id,
+                               params=params)
+        return
+    if cls == "passed":
+        state.update(state="green", head=p["head"], card="", step="", check=op["id"], since=now)
+        s._put_state(MAIN_STATE + p["project"], state)
+        if card is not None:
+            notices.post_in_tx(s, source=SOURCE, level="info", key="notice.devcheck.main_green", card=card.id,
+                               params=params)
+        return
+    if card is not None:  # nothing said of the code: the red card hears of it quietly
+        notices.post_in_tx(s, source=SOURCE, level="info", key="notice.devcheck.main_retry", card=card.id,
+                           params=params)
+
+
+def _main_state_op(ctx, principal, req):
+    """The target's verdict kd-merge reads before a merge: ``{"state": red|green|"", "head", "card", "step"}``."""
+    project = req.get("project")
+    if not isinstance(project, str) or not NAME.fullmatch(project):
+        raise _invalid("project is a project name")
+    state = main_state(ctx.store, project)
+    return {"project": project, "state": state.get("state", ""), "head": state.get("head", ""),
+            "target": state.get("target", ""), "card": state.get("card", ""), "step": state.get("step", "")}
+
+
+def _main_request_op(ctx, principal, req):
+    return main_request(ctx, req, principal.kind)
+
+
+def _language() -> str:
+    from kd.cabinet import config
+
+    try:
+        return config.owner_language()
+    except Exception:  # noqa: BLE001 — a host.json that cannot say it: the catalogs' default
+        return i18n.DEFAULT
 
 
 def on_card_changed(ctx, event: Mapping) -> None:
@@ -541,6 +773,8 @@ def _list_op(ctx, principal, req):
 
 OPS = {
     "devcheck.request": (frozenset({"forge"}), _request_op),
+    "devcheck.main": (frozenset({"root", "forge"}), _main_request_op),
+    "devcheck.main_state": (frozenset({"root", "forge"}), _main_state_op),
     "devcheck.cancel": (frozenset({"root"}), _cancel_op),
     "devcheck.list": (frozenset({"root", "user"}), _list_op),
     "contour.list": (frozenset({"root", "user"}), _list_contours_op),

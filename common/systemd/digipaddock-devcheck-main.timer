@@ -1,0 +1,10 @@
+[Unit]
+Description=DigiPaddock: the check of the projects' target heads every 5 minutes (devcheck.main)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

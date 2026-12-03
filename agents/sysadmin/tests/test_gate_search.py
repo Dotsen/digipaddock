@@ -544,9 +544,9 @@ def test_blind_speed_on_an_access_log_without_secrets(path, referrer, agent):
     line = b'198.51.100.7 - - [05/Oct/2026:23:01:00 +0000] "GET %s HTTP/1.1" 200 5123 "%s" "%s"\n' % (
         path, referrer, agent)
     data = line * (8 * MB // len(line))
-    start = time.monotonic()
+    start = time.process_time()  # CPU time: four workers under a CPU quota stretch the wall clock (docs/testing.md)
     assert gate.blind(data) == data
-    assert time.monotonic() - start < 1.0
+    assert time.process_time() - start < 1.0
 
 
 @WITH_GREP

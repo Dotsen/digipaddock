@@ -469,3 +469,87 @@ def test_slow_dependencies_are_environment_not_ready(env):
     assert result["class"] == "environment_not_ready" and "300 s" in result["error_short"]
     assert {d for _, _, s, d, _ in env.forge.statuses if s == "error"} == {
         "не запускался: зависимости не успели подготовиться"}
+
+
+# --- a branch's check (KD-9573) ------------------------------------------------------------------------
+BRANCH = {**PARAMS, "mode": "branch", "pr": 0, "base_sha": HEAD, "card": ""}
+
+
+def request(e, params):
+    (e.state / host_devcheck.DIR / f"{ID}.request.json").write_text(json.dumps(
+        {"check": ID, "params": params, "timeout": 2400, "started": 1.0}), encoding="utf-8")
+
+
+class BranchGit(Git):
+    def __init__(self, subject="KD-70: a change (#42)", has_head=True, ancestor=True):
+        super().__init__()
+        self.subject, self.has_head, self.ancestor = subject, has_head, ancestor
+
+    def __call__(self, argv):
+        if "cat-file" in argv and HEAD in argv[-1]:
+            self.calls.append(list(argv))
+            return (0, "") if self.has_head else (1, "")
+        if "log" in argv:
+            self.calls.append(list(argv))
+            return 0, self.subject + "\n"
+        if "merge-base" in argv:
+            self.calls.append(list(argv))
+            return (0, "") if self.ancestor else (1, "")
+        return super().__call__(argv)
+
+
+def test_a_branch_check_reads_no_pr_and_checks_the_commit_of_the_branch(env):
+    request(env, BRANCH)
+    env.forge.prs = [AssertionError("a branch's check reads no PR")]
+    env.git = BranchGit(subject="KD-70: token=abc (#42)")
+    result = run(env, git=env.git)
+    assert result["class"] == "passed" and env.forge.prs  # the PR was never asked
+    src = str(env.tmp / "work" / ID / "src")
+    fetches = [c for c in env.git.calls if "fetch" in c]
+    assert fetches[0][-2:] == ["ssh://git@forge.example.test/acme/app.git", "refs/heads/main"]
+    assert not any("refs/pull" in a for c in fetches for a in c)
+    assert ["-C", src, "checkout", "-q", "--detach", HEAD] in env.git.calls
+    assert ["-C", src, "update-ref", "refs/kd/base", HEAD] in env.git.calls  # history: nothing added to it
+    assert {sha for sha, *_ in env.forge.statuses} == {HEAD}
+    assert {url for *_, url in env.forge.statuses} == {"https://cabinet.example.test/"}
+    assert env.forge.final() == {("devcheck/unit", "success"), ("devcheck/e2e", "success")}
+    assert result["subject"] == "KD-70: token=*** (#42)" and "on_red_main" not in result
+
+
+def test_a_branch_check_of_an_open_red_card_links_it(env):
+    request(env, {**BRANCH, "card": "KD-81"})
+    run(env, git=BranchGit())
+    assert {url for *_, url in env.forge.statuses} == {"https://cabinet.example.test/cards/KD-81"}
+
+
+def test_a_branch_that_no_longer_holds_its_commit_is_superseded(env):
+    request(env, BRANCH)
+    git = BranchGit(has_head=False)
+    result = run(env, git=git)
+    assert result["class"] == "superseded" and "no longer holds" in result["error_short"]
+    assert env.units.calls == [] and not [c for c in git.calls if "checkout" in c]
+
+
+def test_a_red_branch_check_is_checks_failed_with_its_step(env):
+    request(env, BRANCH)
+    env.units.codes = {"unit": 1}
+    result = run(env, git=BranchGit())
+    assert result["class"] == "checks_failed" and "pytest failed" in result["error_short"]
+    assert ("devcheck/unit", "failure") in env.forge.final()
+
+
+@pytest.mark.parametrize("ancestor", [True, False])
+def test_a_pr_check_on_a_red_target_says_whether_its_head_holds_the_red_commit(env, ancestor):
+    red = "e" * 40
+    request(env, {**PARAMS, "red_main": red})
+    git = BranchGit(ancestor=ancestor)
+    result = run(env, git=git)
+    src = str(env.tmp / "work" / ID / "src")
+    assert ["-C", src, "merge-base", "--is-ancestor", red, "HEAD"] in git.calls
+    assert result["on_red_main"] is ancestor and "subject" not in result
+
+
+def test_a_pr_check_without_a_red_target_asks_nothing(env):
+    git = BranchGit()
+    result = run(env, git=git)
+    assert "on_red_main" not in result and not [c for c in git.calls if "merge-base" in c]

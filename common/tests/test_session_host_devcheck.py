@@ -222,6 +222,32 @@ def test_check_request_checked(over):
         protocol.parse(json.dumps(req(**over)).encode())
 
 
+BRANCH = {**PARAMS, "mode": "branch", "pr": 0, "base_sha": PARAMS["head"], "card": ""}
+
+
+@pytest.mark.parametrize("params", [BRANCH, {**BRANCH, "card": "KD-81"}, {**PARAMS, "red_main": "e" * 40},
+                                    {**PARAMS, "mode": "pr"}])
+def test_a_branch_check_and_a_red_target_are_requests_too(params):
+    assert protocol.parse(json.dumps(req(params=params)).encode())["params"] == params
+
+
+@pytest.mark.parametrize("params", [
+    {**PARAMS, "pr": 0}, {**PARAMS, "card": ""}, {**PARAMS, "mode": "tag"}, {**BRANCH, "pr": 7},
+    {**BRANCH, "base_sha": "c" * 40}, {**BRANCH, "red_main": "e" * 40}, {**PARAMS, "red_main": "HEAD"},
+    {**BRANCH, "pr": -1}, {**BRANCH, "card": "nobody"},
+])
+def test_a_branch_check_has_no_pr_and_a_pr_check_has_one(params):
+    with pytest.raises(protocol.ProtocolError):
+        protocol.parse(json.dumps(req(params=params)).encode())
+
+
+def test_the_runners_subject_and_red_target_answer_reach_the_cabinet(tmp_path):
+    checks = devcheck.Checks(str(tmp_path))
+    result(tmp_path, "checks_failed", subject="KD-70: x (#42)", on_red_main=True)
+    final = devcheck._final(ID, checks.result(ID))
+    assert final["subject"] == "KD-70: x (#42)" and final["on_red_main"] is True
+
+
 def test_check_id_is_hex32():
     for bad in ("A" * 32, "a" * 31, "../" + "a" * 29):
         with pytest.raises(protocol.ProtocolError):

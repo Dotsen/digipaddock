@@ -1,0 +1,13 @@
+#!/usr/bin/python3 -I
+"""kd-devcheck-main run — the check of the projects' target heads (root, digipaddock-devcheck-main.timer);
+see kd/devcheck_main.py."""
+
+import os
+import sys
+
+COMMON = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, COMMON)
+
+from kd import devcheck_main  # noqa: E402
+
+sys.exit(devcheck_main.main())

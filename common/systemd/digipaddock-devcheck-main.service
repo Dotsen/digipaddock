@@ -1,0 +1,13 @@
+[Unit]
+Description=DigiPaddock: the check of the projects' target heads (devcheck.main)
+After=network-online.target digipaddock-cabinet.socket
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# root: reads the base branches' heads with the repo user's read key (git ls-remote) and asks the cabinet's
+# devcheck.main; the check itself is the contour's dev.check (kd/devcheck_main.py)
+UMask=0022
+Environment=LANG=C.UTF-8 PATH=/usr/bin:/bin
+ExecStart=/usr/bin/python3 -I /opt/digipaddock/common/bin/kd-devcheck-main run
+TimeoutStartSec=600

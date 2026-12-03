@@ -640,6 +640,42 @@ def check(api: Api, repo: repos.Repo, n: int, profiles: Optional[List[str]], age
             "set": components}
 
 
+def main_check(api: Api, repo: repos.Repo, contours: dict, repos_path: str = REPOS) -> Optional[dict]:
+    """The check of the project's base branch as it is now (``devcheck.main``, KD-9573): its head, the passport's
+    required profiles and contour, the other components' heads. None — the passport checks nothing there."""
+    profiles = repos.required(repo)
+    contour = contours.get(repo.contour) if repo.contour else None
+    if not profiles or contour is None or repo.project not in contour.components:
+        return None
+    components = {}
+    for name in sorted(contour.components):
+        if name != repo.project:
+            other = repos.get(name, repos_path)
+            components[name] = branch_head(api, other.repo, other.base)
+    return {"project": repo.project, "repo": repo.repo, "head": branch_head(api, repo.repo, repo.base),
+            "target": repo.base, "profiles": profiles, "contour": contour.name,
+            "timeout_s": min(repo.timeout_s, CHECK_TIMEOUT_MAX), "set": components}
+
+
+def red_block(api_read: Api, passport: repos.Repo, sha: str, target: str, main_state) -> None:
+    """While the target is red on M (the cabinet's verdict of its check), only the fix merges: a PR whose head
+    holds M — its required checks are green already (``required_green``). Anything else is refused with the red
+    target's card. A cabinet that cannot say refuses too: the block is not known to be off."""
+    try:
+        state = main_state(passport.project)
+    except cabinet_client.CabinetError as exc:
+        raise ForgeError(f"кабинет не ответил, красный ли {target} {passport.project} ({exc}) — повтори позже") from None
+    red = _str(state.get("head")).lower()
+    if state.get("state") != "red" or state.get("target") not in ("", target) or not SHA40_RE.fullmatch(red):
+        return
+    if contains(api_read, passport.repo, sha, red):
+        return
+    card = _str(state.get("card")) or "—"
+    raise ForgeError(f"main_red: {target} проекта {passport.project} красный на {red[:7]} ({card}, шаг "
+                     f"{_str(state.get('step')) or '?'}): мержится только исправление — PR, голова которого содержит "
+                     f"{red[:7]}, с зелёной обязательной проверкой. Чинит карточка {card}; этот PR — после неё")
+
+
 def fmt_check(answer: dict, request: dict) -> str:
     op = _dict(answer.get("operation"))
     op_id, state = _str(op.get("id")), _str(op.get("state"))
@@ -970,24 +1006,25 @@ def _old_approval(api_read: Api, repo: str, n: int, sha: str) -> bool:
 
 
 def merge_pr(api_read: Api, api_merge: Api, repo: repos.Repo, n: int, sha: str,
-             release: bool = False) -> Tuple[str, str, str]:
+             release: bool = False, main_state=None) -> Tuple[str, str, str]:
     """sha is the PR's full head from the owner's card. The comparison is strict, and the same sha goes into the POST
     (head_commit_id): Forgejo itself refuses (409) when the head changed between our check and the merge. Before the
     POST: the target branch from the passport, not a draft, that branch's protection, the required checks on the head, an
     up-to-date base (merge.require_up_to_date or the files of up_to_date_paths) and the owner's Approve on this sha —
     early, readable refusals; without the Approve Forgejo itself refuses the merge (required approvals). ``release`` is
-    a merge with a release: the owner's signature must be in the release mode. → (merge_sha, title, "merged" | "already")."""
+    a merge with a release: the owner's signature must be in the release mode. ``main_state(project)`` — the
+    cabinet's verdict of the target (``red_block``); None reads none. → (merge_sha, title, "merged" | "already")."""
     data = pr(api_read, repo.repo, n)
     title = _str(data.get("title"))
     try:
-        return _merge_checked(api_read, api_merge, repo, n, sha, data, title, release)
+        return _merge_checked(api_read, api_merge, repo, n, sha, data, title, release, main_state=main_state)
     except ForgeError as exc:
         exc.title = title
         raise
 
 
 def _merge_checked(api_read: Api, api_merge: Api, passport: repos.Repo, n: int, sha: str, data: dict, title: str,
-                   release: bool = False, undrafted: bool = False):
+                   release: bool = False, undrafted: bool = False, main_state=None):
     repo = passport.repo
     head = _str(_dict(data.get("head")).get("sha")).lower()
     if _login(data) not in authors():
@@ -1015,13 +1052,16 @@ def _merge_checked(api_read: Api, api_merge: Api, passport: repos.Repo, n: int, 
         required_green(api_read, passport, sha)
         undraft(api_merge, passport, n, bare)
         data = pr(api_read, repo, n)
-        return _merge_checked(api_read, api_merge, passport, n, sha, data, _str(data.get("title")), release, True)
+        return _merge_checked(api_read, api_merge, passport, n, sha, data, _str(data.get("title")), release, True,
+                              main_state=main_state)
     if data.get("mergeable") is not True:
         raise ForgeError("PR не mergeable (конфликт или проверка ещё идёт) — обнови ветку")
     problems = protection_problems(api_merge, api_read, repo, target, required_contexts(passport))
     if problems:
         raise ForgeError(f"защита {target} не настроена: " + "; ".join(problems))
     required_green(api_read, passport, sha)
+    if main_state is not None:
+        red_block(api_read, passport, sha, target, main_state)
     if _needs_current(api_read, passport, n):
         base = _str(_dict(_dict(api_read.get(f"/repos/{repo}/branches/{target}")).get("commit")).get("id")).lower()
         if not SHA40_RE.fullmatch(base):
@@ -1310,7 +1350,9 @@ def main(argv=None, *, opener=None, forge_dir=FORGE_DIR, repos_path=REPOS, journ
     if a.cmd == "merge":
         return _merge_cmd(a, repo, n, opener=opener, forge_dir=forge_dir, journal_path=journal_path, release_dir=release_dir,
                           result_dir=result_dir, notify=notify, clock=clock, sleep=sleep, out=out, err=err,
-                          mark=mark or mark_merged)
+                          mark=mark or mark_merged,
+                          main_state=lambda project: cabinet_client.devcheck_main_state(project, client=cabinet),
+                          ask_main=lambda api: _ask_main(api, repo, contours_path, repos_path, cabinet))
     if a.cmd == "check":
         return _check_cmd(a, repo, n, profiles, opener=opener, forge_dir=forge_dir, repos_path=repos_path,
                           journal_path=journal_path, environ=environ, agents_path=agents_path,
@@ -1385,11 +1427,23 @@ def carry_lines(project: str, row: dict, answer: dict) -> list:
     return []
 
 
+def _ask_main(api: Api, repo: repos.Repo, contours_path, repos_path, cabinet) -> None:
+    """Right after a merge: the check of the target's new head (the root timer would ask it within minutes)."""
+    try:
+        found = contour_file.load(contours_path)
+    except contour_file.ContourError as exc:
+        raise ForgeError(f"контуры дерева выкатки не прочитаны: {exc}") from None
+    request = main_check(api, repo, found, repos_path)
+    if request is not None:
+        cabinet_client.devcheck_main(request, client=cabinet)
+
+
 def _merge_cmd(a, repo, n, *, opener, forge_dir, journal_path, release_dir, result_dir, notify, clock, sleep, out, err,
-               mark) -> int:
+               mark, main_state=None, ask_main=None) -> int:
     """kd-merge <project> <N> <sha> [--release]. The outcome is printed before the journal and the notice: their failure
     does not hide it. ``notify(level, key, params, card)`` is a notice in the thread of the card named in the PR's title;
-    ``mark(repo, n)`` marks the PR merged in the cabinet."""
+    ``mark(repo, n)`` marks the PR merged in the cabinet; ``main_state(project)`` — the target's verdict (a red
+    target merges only its fix); ``ask_main(api)`` asks the check of the target's new head after the merge."""
     if not a.sha or not SHA40_RE.fullmatch(a.sha):
         print("⛔ kd-merge <project> <N> <sha> [--release]: sha — полный, 40 hex (из kd-forge pr)", file=err)
         return 2
@@ -1408,7 +1462,7 @@ def _merge_cmd(a, repo, n, *, opener, forge_dir, journal_path, release_dir, resu
     try:
         read = Api(load_token(dev_login(), forge_dir), opener=opener)
         merge = Api(load_token(merge_login(), forge_dir), opener=opener)
-        merged_sha, title, state = merge_pr(read, merge, repo, n, a.sha, a.release)
+        merged_sha, title, state = merge_pr(read, merge, repo, n, a.sha, a.release, main_state=main_state)
         card = _card(title, n)
         if state == "already" and not a.release:
             raise ForgeError(f"PR уже смержен ({merged_sha[:7]}) — повторять нечего")
@@ -1426,6 +1480,8 @@ def _merge_cmd(a, repo, n, *, opener, forge_dir, journal_path, release_dir, resu
     _best_effort(err, "PR в кабинете", mark, repo.repo, n)
     if state == "merged":
         tell(notice_merged(title, n))
+        if ask_main is not None:
+            _best_effort(err, f"проверка {repo.base} после мержа", ask_main, read)
     if not a.release:
         return 0
     try:

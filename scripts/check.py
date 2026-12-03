@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,10 +19,45 @@ import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = "common/cabinet/web"
-PROFILES = ("docs", "static", "focused", "frontend", "full", "ci")
+PROFILES = ("docs", "static", "focused", "frontend", "full", "ci", "unit")
 # The ci profile's overlay lives in the run's private scratch, never in the checkout.
 SCRATCH = "{scratch}"
-LINUX_ONLY = ("full", "ci")
+LINUX_ONLY = ("full", "ci", "unit")
+# unit: the steps devcheck/unit runs (common/kd/devcheck_steps.py), against what main has got
+UNIT_BASE = "origin/main"
+
+
+def _devcheck_steps():
+    """The steps module of this tree: stdlib only, loaded by its path (it is no package member)."""
+    path = Path(__file__).resolve().parent.parent / "common" / "kd" / "devcheck_steps.py"
+    spec = importlib.util.spec_from_file_location("kd_devcheck_steps", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def unit_commands(root: Path) -> list[dict]:
+    """devcheck/unit's steps of this project, in its order, here: the pull request's base ``refs/kd/base`` is
+    ``origin/main``, and the history step is scripts/check_history.py — the same scanners over what main has not
+    got yet (the uncommitted changes too), with the closed list it finds (the env, else the running release's)."""
+    steps = _devcheck_steps()
+    commands = []
+    for make in steps.STEPS["digipaddock"]["unit"]:
+        step = make(str(root), {})
+        if step.name == "history":
+            argv = [sys.executable, "scripts/check_history.py", "--base", UNIT_BASE]
+        else:
+            argv = [UNIT_BASE if arg == steps.BASE_REF else arg for arg in step.argv]
+        cwd = Path(step.cwd).resolve().relative_to(root.resolve()).as_posix()
+        commands.append(
+            {
+                "step": step.name,
+                "argv": argv,
+                **({"cwd": cwd} if cwd != "." else {}),
+                **({"env": dict(step.env)} if step.env else {}),
+            }
+        )
+    return commands
 
 
 def test_path(value: str, root: Path, *, web: bool = False) -> str:
@@ -137,15 +173,31 @@ def plan(
             *web,
         ],
     }
+    if "unit" in profiles:
+        commands["unit"] = unit_commands(root)
     result = []
     seen = set()
     for profile in dict.fromkeys(profiles):
         for item in commands[profile]:
-            argv, env = item if isinstance(item, tuple) else (item, {})
-            key = (tuple(argv), tuple(sorted(env.items())))
+            if isinstance(item, dict):
+                extra = {k: v for k, v in item.items() if k not in ("argv", "env")}
+                argv, env = item["argv"], item.get("env", {})
+            else:
+                extra = {}
+                argv, env = item if isinstance(item, tuple) else (item, {})
+            key = (
+                tuple(argv),
+                tuple(sorted(env.items(), key=str)),
+                extra.get("cwd", "."),
+            )
             if key not in seen:
                 result.append(
-                    {"profile": profile, "argv": argv, **({"env": env} if env else {})}
+                    {
+                        "profile": profile,
+                        "argv": argv,
+                        **({"env": env} if env else {}),
+                        **extra,
+                    }
                 )
                 seen.add(key)
     return result
@@ -224,10 +276,12 @@ def _execute(
         before = time.monotonic()
         with log.open("wb") as stream:
             try:
+                run_env = {**env, **command.get("env", {})}
                 proc = subprocess.run(
                     command["argv"],
-                    cwd=root,
-                    env={**env, **command.get("env", {})},
+                    cwd=root / command.get("cwd", "."),
+                    # a step's None takes the variable out (devcheck_steps' overlay pytest)
+                    env={k: v for k, v in run_env.items() if v is not None},
                     stdout=stream,
                     stderr=subprocess.STDOUT,
                 )

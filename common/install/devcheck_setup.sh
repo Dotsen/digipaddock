@@ -14,6 +14,8 @@
 #   daily download), the scan's $SCAN_WORK and the seen findings' $STATE_DIR (root's); the units
 #   digipaddock-vulnscan.service/.timer, the timer on, and a first run started now — until its database is there,
 #   the vulns step of every PR is red.
+#   The check of the projects' target heads (KD-9573): digipaddock-devcheck-main.service/.timer, the timer on —
+#   every 5 minutes root asks the cabinet's devcheck.main for each base branch head (kd-devcheck-main).
 #   Every unit the ci user runs in starts as root and enters a pid namespace of its own (unshare, then setpriv to the
 #   ci user, kd/ci_unit.py): check names a missing tool.
 # check: the same state, changing nothing; the token missing is a warning (checks end environment_not_ready until
@@ -33,6 +35,7 @@ SCAN_WORK=$WORK/vulnscan
 STATE_DIR=/var/lib/digipaddock/vulnscan
 SYSTEMD=/etc/systemd/system
 VULNSCAN_UNITS="digipaddock-vulnscan.service digipaddock-vulnscan.timer"
+MAIN_UNITS="digipaddock-devcheck-main.service digipaddock-devcheck-main.timer"
 USAGE="usage: devcheck_setup.sh install|check|disable"
 
 mode=${1:-}
@@ -93,6 +96,11 @@ check() {
     [ -e "$SYSTEMD/$unit" ] || problems+=("no $SYSTEMD/$unit")
   done
   systemctl is-enabled --quiet digipaddock-vulnscan.timer 2>/dev/null || problems+=("digipaddock-vulnscan.timer is not enabled")
+  for unit in $MAIN_UNITS; do
+    [ -e "$SYSTEMD/$unit" ] || problems+=("no $SYSTEMD/$unit")
+  done
+  systemctl is-enabled --quiet digipaddock-devcheck-main.timer 2>/dev/null ||
+    problems+=("digipaddock-devcheck-main.timer is not enabled")
   [ -e "$OSV_DIR/current" ] ||
     echo "devcheck: warning: no OSV database yet — the vulns step is red until digipaddock-vulnscan.service downloads it" >&2
   # no token yet is not reported: it is bootstrap's secrets phase (kd-secret put devcheck), after this one
@@ -120,11 +128,12 @@ install_all() {
   install -d -o "$ci" -g "$ci" -m 0755 "$OSV_DIR"
   install -d -o root -g root -m 0755 "$SCAN_WORK"
   install -d -o root -g root -m 0700 "$STATE_DIR"
-  for unit in $VULNSCAN_UNITS; do
+  for unit in $VULNSCAN_UNITS $MAIN_UNITS; do
     kd_install_rendered "$REPO/common/systemd/$unit" "$SYSTEMD/$unit" 0644
   done
   systemctl daemon-reload
   systemctl enable --now digipaddock-vulnscan.timer
+  systemctl enable --now digipaddock-devcheck-main.timer
   # the first database now, not at the timer's hour
   systemctl start --no-block digipaddock-vulnscan.service
 }

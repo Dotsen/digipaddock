@@ -235,6 +235,69 @@ def test_ci_execution_requires_linux(repository, monkeypatch):
     assert CHECK.main(["--profile", "ci", "--dry-run"]) == 0
 
 
+def _steps_module():
+    path = SCRIPT.parents[1] / "common" / "kd" / "devcheck_steps.py"
+    spec = importlib.util.spec_from_file_location("steps_for_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_unit_runs_the_steps_of_devcheck_unit_in_their_order(repository):
+    steps = _steps_module()
+    expected = [make(str(repository), {}) for make in steps.STEPS["digipaddock"]["unit"]]
+    commands = CHECK.plan(["unit"], [], [], "HEAD", repository)
+    assert [c["step"] for c in commands] == [s.name for s in expected]
+    assert {"web check", "web test", "history", "vulns"} <= {c["step"] for c in commands}
+    assert {c["profile"] for c in commands} == {"unit"}
+    by = {c["step"]: c for c in commands}
+    for step in expected:  # the same command, the same folder and env as the contour's
+        if step.name != "history":
+            assert by[step.name]["argv"] == [
+                "origin/main" if a == steps.BASE_REF else a for a in step.argv
+            ]
+        assert by[step.name].get("env", {}) == step.env
+    assert by["web check"]["cwd"] == by["web test"]["cwd"] == CHECK.WEB
+    assert "cwd" not in by["pytest"]
+
+
+def test_unit_compares_history_and_vulns_with_origin_main(repository):
+    by = {c["step"]: c for c in CHECK.plan(["unit"], [], [], "HEAD", repository)}
+    assert by["history"]["argv"][1:] == ["scripts/check_history.py", "--base", "origin/main"]
+    assert by["vulns"]["argv"][-3:] == [".", "origin/main", "--venv"]
+    assert not any("refs/kd/base" in a for c in by.values() for a in c["argv"])
+
+
+def test_unit_execution_requires_linux(repository, monkeypatch):
+    monkeypatch.setattr(CHECK.sys, "platform", "win32")
+    with pytest.raises(SystemExit) as exc:
+        CHECK.main(["--profile", "unit"])
+    assert exc.value.code == 2 and not (repository / "tmp").exists()
+
+
+def test_a_command_runs_in_its_folder_and_none_takes_a_variable_out(
+    repository, monkeypatch
+):
+    monkeypatch.setenv("KD_HOST_JSON", "inherited")
+    code = "import os; print(os.getcwd(), os.environ.get('KD_HOST_JSON', '-'))"
+    report = CHECK.execute(
+        [
+            {
+                "profile": "unit",
+                "step": "web check",
+                "argv": [sys.executable, "-c", code],
+                "cwd": CHECK.WEB,
+                "env": {"KD_HOST_JSON": None},
+            }
+        ],
+        ["unit"],
+        repository,
+        repository / "report",
+    )
+    where, host = Path(report["commands"][0]["log"]).read_text().split()
+    assert Path(where) == (repository / CHECK.WEB).resolve() and host == "-"
+
+
 def test_a_command_gets_its_env_and_the_private_scratch(repository):
     code = "import os, sys; print(os.environ['KD_HOST_JSON'], sys.argv[1])"
     report = CHECK.execute(

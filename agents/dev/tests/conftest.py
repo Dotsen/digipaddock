@@ -20,3 +20,13 @@ os.environ["KD_HOST_JSON"] = str(Path(__file__).resolve().parents[3] / "common" 
 def _host_json(monkeypatch):
     """Deployment values come from the release tree's host/host.json; tests use the synthetic one."""
     monkeypatch.setenv("KD_HOST_JSON", str(Path(__file__).resolve().parents[3] / "common" / "tests" / "fixtures" / "host" / "host.json"))
+
+
+@pytest.fixture(autouse=True)
+def _green_target(monkeypatch):
+    """kd-merge reads the cabinet's verdict of the target and asks its check after a merge (KD-9573): no cabinet in
+    tests — the target is not red unless a test says so, and the ask goes nowhere."""
+    from kd.cabinet import client
+
+    monkeypatch.setattr(client, "devcheck_main_state", lambda project, client=None: {"state": ""})
+    monkeypatch.setattr(client, "devcheck_main", lambda request, client=None: {})

@@ -51,7 +51,16 @@ python scripts/check.py --profile full --scratch-root /tmp --base HEAD
 python scripts/check.py --profile full --workers 2 --scratch-root /tmp --base HEAD
 python scripts/check.py --profile full --workers 4 --scratch-root /tmp --base HEAD
 python scripts/check.py --profile focused --workers 2 --test common/tests/test_cabinet_flow.py --test common/tests/test_cabinet_server.py
+
+# What the required devcheck/unit runs, before the pull request: its steps, in its order (Linux).
+python scripts/check.py --profile unit
 ```
+
+`unit` takes its steps from `common/kd/devcheck_steps.py` (`STEPS`), so it cannot drift from the contour's check:
+`privacy`, `history`, `pytest`, `web check`, `web test`, `vulns`, each in the folder and with the environment the
+contour gives it. What the pull request adds is read against `origin/main`: `history` is `check_history.py`, `vulns`
+compares the lock files with `origin/main`. The web steps need `common/cabinet/web/node_modules` — `kd-deps install`
+in the working copy installs it from the lock there; `vulns` needs the offline OSV database the contour keeps.
 
 `docs` checks Git diff whitespace, not links or correctness of prose. `static` runs `check_changed.py` over the diff
 and untracked source files; it does not run tests. It also runs `check_history.py`: what a push would
@@ -107,6 +116,11 @@ Session fixtures load helper modules in each worker. No current module requires 
 serial exclusion list is needed. Any future test that shares real services, fixed ports, users or filesystem state
 across files must be isolated before inclusion in a parallel run; run such integration checks separately and
 sequentially until then. Playwright's shared test cabinets remain sequential.
+
+A performance test measures CPU time (`time.process_time()`), never the wall clock: `devcheck/unit` runs four
+workers under a CPU quota of two cores, so a busy contour stretches the wall clock of a fast function past any
+bound and turns a check red that the pull request did not cause. A test of a wait — a timeout, a process stopped —
+keeps its wall-clock bound, with room for a slow runner.
 
 ## Reports and further work
 

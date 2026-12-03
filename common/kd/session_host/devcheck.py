@@ -23,7 +23,7 @@ DIR = "devchecks"
 # the cabinet's classes (kd.cabinet.devchecks.CLASSES): the host imports nothing of the cabinet
 CLASSES = ("passed", "checks_failed", "environment_not_ready", "dependency_update_required", "external_unavailable",
            "superseded", "cancelled", "host_lost")
-_REPORTED = ("profiles", "deployed", "log", "error_short", "maintenance")
+_REPORTED = ("profiles", "deployed", "log", "error_short", "maintenance", "subject", "on_red_main")
 KEEP_S = 7 * 86400  # an ended check's files stay this long: a poll after a lost answer still finds its result
 CRASH_S = 300  # a runner gone without a result sooner than this after its start: the host is at fault, not the PR
 

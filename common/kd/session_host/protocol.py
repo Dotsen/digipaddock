@@ -52,6 +52,10 @@ REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 CHECK_PARAMS = {"card", "project", "repo", "pr", "head", "base_sha", "target", "profiles", "contour", "timeout_s",
                 "set"}
+# ``mode: branch`` — a check of the target branch's head itself (no PR: ``pr`` 0, ``base_sha`` the head, ``card`` the
+# open card of a red branch or ""); ``red_main`` — a PR's check while its target is red on that commit: the runner
+# says whether the PR's head holds it
+CHECK_OPTIONAL = {"cancel", "mode", "red_main"}
 CANCELS = ("card_left", "superseded", "root")
 FIELDS = {
     "deliver": {"op", "command", "session", "agent", "thread", "card", "text", "resume", "urgent", "space", "memory",
@@ -258,10 +262,17 @@ def _operation(request: dict) -> dict:
 
 
 def _check_params(params) -> None:
-    if not isinstance(params, dict) or not CHECK_PARAMS <= set(params) <= CHECK_PARAMS | {"cancel"}:
+    if not isinstance(params, dict) or not CHECK_PARAMS <= set(params) <= CHECK_PARAMS | CHECK_OPTIONAL:
         raise _bad("params are what the check checks")
-    if not isinstance(params["card"], str) or not CARD.fullmatch(params["card"]):
+    branch = params.get("mode", "pr") == "branch"
+    if params.get("mode", "pr") not in ("pr", "branch"):
+        raise _bad("mode is pr or branch")
+    if not isinstance(params["card"], str) or not (CARD.fullmatch(params["card"]) or (branch and not params["card"])):
         raise _bad("card is the check's card")
+    if branch and (params["pr"] != 0 or params["base_sha"] != params["head"] or "red_main" in params):
+        raise _bad("a branch's check has no PR: pr 0, base_sha its head")
+    if "red_main" in params and not (isinstance(params["red_main"], str) and SHA.fullmatch(params["red_main"])):
+        raise _bad("red_main is a full SHA")
     if not all(isinstance(params[k], str) and CHECK_NAME.fullmatch(params[k]) for k in ("project", "contour")):
         raise _bad("project and contour are names")
     if not isinstance(params["repo"], str) or not REPO.fullmatch(params["repo"]) or ".." in params["repo"]:
@@ -271,7 +282,8 @@ def _check_params(params) -> None:
     if not all(isinstance(params[k], str) and SHA.fullmatch(params[k]) for k in ("head", "base_sha")):
         raise _bad("head and base_sha are full SHAs")
     for key in ("pr", "timeout_s"):
-        if not isinstance(params[key], int) or isinstance(params[key], bool) or params[key] <= 0:
+        least = 0 if key == "pr" and branch else 1
+        if not isinstance(params[key], int) or isinstance(params[key], bool) or params[key] < least:
             raise _bad(f"{key} is a positive number")
     profiles = params["profiles"]
     if (not isinstance(profiles, list) or not 0 < len(profiles) <= 8 or len(set(profiles)) != len(profiles)

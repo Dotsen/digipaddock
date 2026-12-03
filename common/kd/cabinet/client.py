@@ -121,6 +121,17 @@ def devcheck_request(request: dict, client=None) -> dict:
     return (client or Client()).call(request)
 
 
+def devcheck_main(request: dict, client=None) -> dict:
+    """A check of a project's target head (``devcheck.main``): ``{operation, created}``; raises ``CabinetError``."""
+    return (client or Client()).call({**request, "op": "devcheck.main"})
+
+
+def devcheck_main_state(project: str, client=None) -> dict:
+    """The target's verdict before a merge: ``{state: red|green|"", head, target, card, step}``; raises
+    ``CabinetError``."""
+    return (client or Client()).call({"op": "devcheck.main_state", "project": project})
+
+
 def pr_state(repo: str, number: int, state: str, client=None) -> dict:
     """A PR merged or closed: ``{pr}``; raises ``CabinetError`` (``not_found`` for a PR never published)."""
     return (client or Client()).call({"op": "pr.state", "repo": repo, "number": number, "state": state})

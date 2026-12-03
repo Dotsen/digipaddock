@@ -189,9 +189,9 @@ def test_count_is_number_of_masked_places():
 def test_performance_one_megabyte():
     line = b"2026-10-05 10:00:01 INFO worker processed id=42 status=ok in 12ms path=/var/www/x token=abc&k=1\n"
     data = line * (1024 * 1024 // len(line))
-    start = time.monotonic()
+    start = time.process_time()  # CPU time: four workers under a CPU quota stretch the wall clock (docs/testing.md)
     out, n = gate.redact_counted(data)
-    elapsed = time.monotonic() - start
+    elapsed = time.process_time() - start
     assert n == data.count(b"\n")
     assert elapsed < 1.0, elapsed
 

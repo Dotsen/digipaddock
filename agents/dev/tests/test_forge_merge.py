@@ -1161,3 +1161,88 @@ def test_a_retarget_while_the_checks_ran_merges_nothing():
 
     with pytest.raises(forge.ForgeError, match="смержен в dev, а проверялся для main"):
         forge.merge_pr(forge.Api("t" * 20, opener=late), forge.Api("t" * 20, opener=late), R, 12, HEAD)
+
+
+# --- a red target (KD-9573) ------------------------------------------------------------------------------------
+RED = {"state": "red", "head": MAIN, "target": "main", "card": "KD-81", "step": "pytest"}
+
+
+def _merge_red(op, state, repo=UNIT):
+    api = forge.Api("t" * 20, opener=op)
+    return forge.merge_pr(api, api, repo, 12, HEAD, main_state=lambda project: state)
+
+
+def test_a_red_target_refuses_a_pr_that_is_not_its_fix_and_names_the_card():
+    op = merge_opener([APPROVED], statuses={"devcheck/unit": "success"}, rule=CHECKED_RULE, behind=1)
+    with pytest.raises(forge.ForgeError) as exc:
+        _merge_red(op, RED)
+    assert "main_red" in str(exc.value) and "KD-81" in str(exc.value) and MAIN[:7] in str(exc.value)
+    assert not _posted(op)
+
+
+def test_a_red_target_merges_its_fix_whose_head_holds_the_red_commit_and_is_green():
+    op = merge_opener([APPROVED], statuses={"devcheck/unit": "success"}, rule=CHECKED_RULE, behind=0)
+    assert _merge_red(op, RED)[2] == "merged"
+
+
+def test_a_fix_of_a_red_target_still_needs_its_green_check():
+    op = merge_opener([APPROVED], statuses={"devcheck/unit": "failure"}, rule=CHECKED_RULE, behind=0)
+    with pytest.raises(forge.ForgeError, match="обязательные проверки не зелёные"):
+        _merge_red(op, RED)
+    assert not _posted(op)
+
+
+@pytest.mark.parametrize("state", [{"state": ""}, {**RED, "state": "green"}, {**RED, "target": "dev"}])
+def test_a_target_that_is_not_red_blocks_nothing(state):
+    op = merge_opener([APPROVED], statuses={"devcheck/unit": "success"}, rule=CHECKED_RULE)
+    assert _merge_red(op, state)[2] == "merged"
+
+
+def test_a_cabinet_that_cannot_say_refuses_the_merge():
+    def broken(project):
+        raise forge.cabinet_client.CabinetError("unavailable", "board unavailable")
+
+    op = merge_opener([APPROVED], statuses={"devcheck/unit": "success"}, rule=CHECKED_RULE)
+    api = forge.Api("t" * 20, opener=op)
+    with pytest.raises(forge.ForgeError, match="кабинет не ответил"):
+        forge.merge_pr(api, api, UNIT, 12, HEAD, main_state=broken)
+    assert not _posted(op)
+
+
+def test_the_cli_reads_the_target_and_asks_its_check_after_the_merge(tmp_path, monkeypatch):
+    asked, read = [], []
+    monkeypatch.setattr(forge.cabinet_client, "devcheck_main_state",
+                        lambda project, client=None: read.append(project) or {"state": ""})
+    monkeypatch.setattr(forge.cabinet_client, "devcheck_main", lambda req, client=None: asked.append(req) or {})
+    contours = tmp_path / "contours.json"
+    contours.write_text(json.dumps({"app-ci": {"host": "local", "components": ["digipaddock"]}}), encoding="utf-8")
+    d = write_env(tmp_path)
+    passport = json.loads((tmp_path / "repos.json").read_text(encoding="utf-8"))
+    passport["digipaddock"]["checks"] = {"contour": "app-ci", "profiles": {"unit": {"required": True}}}
+    (tmp_path / "repos.json").write_text(json.dumps(passport), encoding="utf-8")
+    op = merge_opener([APPROVED], statuses={"devcheck/unit": "success"}, rule=CHECKED_RULE)
+    err = io.StringIO()
+    rc = forge.main(["--agent", "dev", "merge", "digipaddock", "12", HEAD], opener=op, notify=told([]),
+                    out=io.StringIO(), err=err, contours_path=str(contours), **paths(tmp_path, d))
+    assert rc == 0, err.getvalue()
+    assert read == ["digipaddock"]
+    assert asked == [{"project": "digipaddock", "repo": REPO, "head": MAIN, "target": "main", "profiles": ["unit"],
+                      "contour": "app-ci", "timeout_s": 1800, "set": {}}]
+
+
+def test_a_failed_ask_after_the_merge_does_not_change_its_outcome(tmp_path, monkeypatch):
+    def down(req, client=None):
+        raise forge.cabinet_client.CabinetError("unavailable", "board unavailable")
+
+    monkeypatch.setattr(forge.cabinet_client, "devcheck_main", down)
+    contours = tmp_path / "contours.json"
+    contours.write_text(json.dumps({"app-ci": {"host": "local", "components": ["digipaddock"]}}), encoding="utf-8")
+    d = write_env(tmp_path)
+    passport = json.loads((tmp_path / "repos.json").read_text(encoding="utf-8"))
+    passport["digipaddock"]["checks"] = {"contour": "app-ci", "profiles": {"unit": {"required": True}}}
+    (tmp_path / "repos.json").write_text(json.dumps(passport), encoding="utf-8")
+    op = merge_opener([APPROVED], statuses={"devcheck/unit": "success"}, rule=CHECKED_RULE)
+    err = io.StringIO()
+    rc = forge.main(["--agent", "dev", "merge", "digipaddock", "12", HEAD], opener=op, notify=told([]),
+                    out=io.StringIO(), err=err, contours_path=str(contours), **paths(tmp_path, d))
+    assert rc == 0 and "проверка main после мержа" in err.getvalue() and _posted(op)

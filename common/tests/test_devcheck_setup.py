@@ -1,6 +1,7 @@
 """devcheck_setup.sh — the ci user the checks run as, its directories, the token's
 place, the switch; and the factory component that runs it."""
 
+import os
 import re
 from pathlib import Path
 
@@ -112,6 +113,23 @@ def test_install_takes_the_pinned_osv_scanner_and_turns_the_daily_scan_on():
                    '"digipaddock-vulnscan.timer is not enabled"'):
         assert needle in check, needle
     assert "no OSV database yet" in check and "warning" in check  # the first download may still run
+
+
+def test_install_turns_the_check_of_the_target_heads_on():
+    install, check = _function("install_all"), _function("check")
+    assert '\nMAIN_UNITS="digipaddock-devcheck-main.service digipaddock-devcheck-main.timer"\n' in TEXT
+    assert "for unit in $VULNSCAN_UNITS $MAIN_UNITS; do" in install
+    assert install.index("daemon-reload") < install.index("systemctl enable --now digipaddock-devcheck-main.timer")
+    assert "for unit in $MAIN_UNITS; do" in check and '"digipaddock-devcheck-main.timer is not enabled")' in check
+    service = (ROOT / "common" / "systemd" / "digipaddock-devcheck-main.service").read_text(encoding="utf-8")
+    timer = (ROOT / "common" / "systemd" / "digipaddock-devcheck-main.timer").read_text(encoding="utf-8")
+    assert "ExecStart=/usr/bin/python3 -I /opt/digipaddock/common/bin/kd-devcheck-main run" in service
+    assert "User=" not in service  # root: the repo user's read key and the cabinet's root op
+    assert "OnUnitActiveSec=5min" in timer  # a changed head is asked within 10 minutes (KD-9573)
+    render = (ROOT / "common" / "install" / "render_host.sh").read_text(encoding="utf-8")
+    assert "common/systemd/digipaddock-devcheck-main.service common/systemd/digipaddock-devcheck-main.timer" in render
+    wrapper = ROOT / "common" / "bin" / "kd-devcheck-main"
+    assert os.access(wrapper, os.X_OK) and "from kd import devcheck_main" in wrapper.read_text(encoding="utf-8")
 
 
 def test_the_factory_installs_and_checks_it():

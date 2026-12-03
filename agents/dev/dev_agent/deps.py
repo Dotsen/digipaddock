@@ -6,6 +6,9 @@ files of that directory pin, and nothing else:
 - ``composer.lock`` → ``composer install --no-scripts --no-plugins --no-interaction --no-progress --prefer-dist``;
 - ``package-lock.json`` → ``npm ci --ignore-scripts --no-audit --no-fund``.
 
+A lock file at the root of the working copy, and one git tracks in a folder below it (a project's web front, such as
+``common/cabinet/web``): the install runs in the lock's own folder.
+
 A package's install scripts and composer's plugins never run: the packages' code runs only when the agent runs the
 project's tests, inside the same sandbox that already runs the pull request's own code. The dependency folder
 (``vendor/``, ``node_modules/``) must be ignored by git, so it never reaches a pull request. The caches live under
@@ -17,6 +20,7 @@ file, made in the project and reviewed in its pull request.
 """
 
 import os
+import posixpath
 import subprocess
 import sys
 from typing import Callable, Dict, List, NamedTuple, Optional
@@ -31,11 +35,12 @@ class Refused(Exception):
 
 
 class Step(NamedTuple):
-    lock: str  # the lock file that asks for it
-    folder: str  # where the packages land: must be ignored by git
+    lock: str  # the lock file that asks for it, relative to the working copy
+    folder: str  # where the packages land, beside the lock: must be ignored by git
     argv: List[str]
     env: Dict[str, str]
     caches: List[str]  # the tool's own cache folders, made before it runs
+    where: str = ""  # the lock's folder in the working copy ("" — its root): the tool runs there
 
 
 class _Tool(NamedTuple):
@@ -78,6 +83,7 @@ TOOLS = (
         {},
     ),
 )
+FOLDERS = frozenset(tool.folder for tool in TOOLS)
 
 
 def _ignored(cwd: str, name: str) -> bool:
@@ -90,6 +96,25 @@ def _ignored(cwd: str, name: str) -> bool:
         stderr=subprocess.DEVNULL,
     )
     return done.returncode == 0
+
+
+def nested(cwd: str, name: str) -> List[str]:
+    """The folders below the root of the working copy ``cwd`` where git tracks a lock file ``name`` (a web front of
+    the project, ``common/cabinet/web``), never inside a dependency folder."""
+    done = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    if done.returncode != 0:
+        return []
+    found = set()
+    for path in done.stdout.decode("utf-8", "replace").split("\0"):
+        where, _, leaf = path.rpartition("/")
+        if leaf == name and where and not FOLDERS & set(where.split("/")):
+            found.add(where)
+    return sorted(found)
 
 
 def plan(
@@ -107,25 +132,29 @@ def plan(
     cache = os.path.join(root, ".cache")
     steps = []
     for tool in TOOLS:
-        lock = os.path.join(tree, tool.lock)
-        if not os.path.lexists(lock):
-            continue
-        if os.path.islink(lock) or not os.path.isfile(lock):
-            raise Refused(f"{tool.lock} — не обычный файл")
-        if not ignored(tree, tool.folder):
-            raise Refused(
-                f"{tool.folder}/ не закрыт от git: сначала добавь его в .gitignore проекта"
+        for where in ["", *nested(tree, tool.lock)]:
+            rel = posixpath.join(where, tool.lock)
+            lock = os.path.join(tree, *rel.split("/"))
+            if not os.path.lexists(lock):
+                continue
+            if os.path.islink(lock) or not os.path.isfile(lock):
+                raise Refused(f"{rel} — не обычный файл")
+            folder = posixpath.join(where, tool.folder)
+            if not ignored(tree, folder):
+                raise Refused(
+                    f"{folder}/ не закрыт от git: сначала добавь его в .gitignore проекта"
+                )
+            caches = tool.caches(cache)
+            steps.append(
+                Step(
+                    rel,
+                    folder,
+                    list(tool.argv),
+                    {**os.environ, **caches, **tool.fixed},
+                    sorted(caches.values()),
+                    where,
+                )
             )
-        caches = tool.caches(cache)
-        steps.append(
-            Step(
-                tool.lock,
-                tool.folder,
-                list(tool.argv),
-                {**os.environ, **caches, **tool.fixed},
-                sorted(caches.values()),
-            )
-        )
     if not steps:
         raise Refused(
             f"в {cwd} нет lock-файла: {' или '.join(tool.lock for tool in TOOLS)}"
@@ -157,7 +186,8 @@ def main(
         for path in step.caches:
             os.makedirs(path, exist_ok=True)
         print(f"kd-deps: {step.lock} → {' '.join(step.argv)}", file=out, flush=True)
-        code = run(step.argv, cwd=cwd, env=step.env).returncode
+        where = os.path.join(cwd, *step.where.split("/")) if step.where else cwd
+        code = run(step.argv, cwd=where, env=step.env).returncode
         if code:
             print(f"kd-deps: {step.argv[0]} завершился с кодом {code}", file=err)
             return code

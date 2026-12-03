@@ -9,6 +9,10 @@ with only the check's directory writable, the platform's sockets and secrets out
 PR's head is read again — moved: ``superseded``. The statuses end success or failure (error for what did not run)
 and link the card. The masked log is ``LOG_DIR/<id>.log``; the result ``<id>.result.json`` is what the host reports
 to the cabinet. Nothing of the request becomes a unit property: the limits are this file's.
+
+A branch's check (``mode: branch``, KD-9573) is the same with no PR: the commit ``head`` out of the target branch,
+``refs/kd/base`` the commit itself, the statuses on it; its subject goes into the result (a merge names its PR). A
+PR's check while its target is red (``red_main``) says in the result whether the PR's head holds the red commit.
 """
 
 import contextlib
@@ -42,6 +46,7 @@ DEPLOYED = "/opt/digipaddock"
 CHILD_MAX_S = 1200  # one profile's limit, whatever the passport asks
 MIN_CHILD_S = 60  # less left of the check's limit: the profile is not started
 DESCRIPTION_MAX = 140
+SUBJECT_MAX = 200
 TAIL_MAX = 1500
 OUTPUT_MAX = 1 << 20  # bytes of a child's or git's output kept (masked whole, then cut)
 GIT_TIMEOUT = 600
@@ -236,6 +241,9 @@ class _Check:
         self.ended: set = set()  # the profiles whose final status is written
         self.profiles: list = []  # the results of the profiles that ran
         self.red = None  # (profile, its output) of the first red
+        self.branch = self.params.get("mode") == "branch"  # the target's head itself, no PR
+        self.subject = ""  # a branch's head: its commit's subject (a merge names its PR)
+        self.on_red_main = None  # a PR's check on a red target: whether its head holds the red commit
 
     # --- the stages -------------------------------------------------------------------------------
     def stages(self) -> tuple:
@@ -250,7 +258,7 @@ class _Check:
             raise _End("environment_not_ready", f"no {', '.join(absent)}: the ci units cannot be isolated",
                        maintenance=f"нет {', '.join(absent)} (util-linux): юниты проверок не изолируются")
         token = self._token()
-        self.url = f"{self.host['cabinet_origin']}/cards/{p['card']}"
+        self.url = f"{self.host['cabinet_origin']}/cards/{p['card']}" if p["card"] else f"{self.host['cabinet_origin']}/"
         self.api = self._forge(lambda: self.forge(token))
         self._live()
         for profile in p["profiles"]:
@@ -300,6 +308,9 @@ class _Check:
                         description=description[:DESCRIPTION_MAX], url=self.url)
 
     def _live(self) -> None:
+        """The PR is still the one checked. A branch's check is about its commit, whatever the branch did since."""
+        if self.branch:
+            return
         p = self.params
         pr = self._forge(lambda: self.api.pr(p["repo"], p["pr"]))
         if pr is None or pr["state"] != "open" or pr["head"] != p["head"] or pr["base"] != p["target"]:
@@ -312,8 +323,12 @@ class _Check:
         if os.path.lexists(self.dir):
             self.remove(self.dir)  # a crashed run's leftover
         os.makedirs(os.path.join(self.dir, "home"), mode=0o700)
-        self._fetch(self.src, p["repo"], f"refs/pull/{p['pr']}/head", p["head"], f"PR #{p['pr']}")
-        self._base()
+        if self.branch:
+            self._head()
+        else:
+            self._fetch(self.src, p["repo"], f"refs/pull/{p['pr']}/head", p["head"], f"PR #{p['pr']}")
+            self._base()
+            self._red_main()
         for name, path in self.sets.items():
             if name not in self.repos:
                 raise _End("environment_not_ready", f"{name} is not a project of repos.json")
@@ -352,6 +367,32 @@ class _Check:
                        why="устарело: изменилась база PR")
         self._git(["-C", self.src, "update-ref", steps.BASE_REF, p["base_sha"]])
         self.log.write(f"== base: {p['repo']} {p['target']} at {p['base_sha'][:12]}")
+
+    def _head(self) -> None:
+        """A branch's check: its commit out of the branch as it is now (it may have moved on: the commit is still
+        checked — a branch rewritten since holds it no more, superseded), ``refs/kd/base`` the commit itself — no
+        PR adds anything to it — and its subject, which names the PR a merge brought."""
+        p = self.params
+        self._git(["init", "-q", self.src])
+        self._pull(self.src, p["repo"], f"refs/heads/{p['target']}")
+        rc, _ = self.git(["-C", self.src, "cat-file", "-e", f"{p['head']}^{{commit}}"])
+        if rc != 0:
+            raise _End("superseded", f"{p['target']} no longer holds {p['head'][:12]}", why="устарело: ветка изменилась")
+        self._git(["-C", self.src, "checkout", "-q", "--detach", p["head"]])
+        self._git(["-C", self.src, "update-ref", steps.BASE_REF, p["head"]])
+        rc, out = self.git(["-C", self.src, "log", "-1", "--format=%s", p["head"]])
+        self.subject = self.log.masked(out.strip().splitlines()[0] if rc == 0 and out.strip() else "")[:SUBJECT_MAX]
+        self.log.write(f"== {p['target']}: {p['repo']} at {p['head'][:12]}")
+
+    def _red_main(self) -> None:
+        """A PR's check while its target is red on ``red_main``: does its head hold that commit — a red result of
+        such a head may be the target's, not the PR's (the cabinet then spends no attempt of the PR on it)."""
+        red = self.params.get("red_main")
+        if not red:
+            return
+        rc, _ = self.git(["-C", self.src, "merge-base", "--is-ancestor", red, "HEAD"])
+        self.on_red_main = rc == 0
+        self.log.write(f"== red {self.params['target']} {red[:12]}: {'in' if rc == 0 else 'not in'} the PR's head")
 
     def _fetch(self, path: str, repo: str, ref: str, sha: str, what: str) -> None:
         self._git(["init", "-q", path])
@@ -504,6 +545,10 @@ def run(check_id: str, *, state_dir: str, forge, git, units, clock, deps, own, s
               "error_short": log.masked(tail)[-TAIL_MAX:] if tail else ""}
     if maintenance:
         result["maintenance"] = maintenance[:200]
+    if check.subject:
+        result["subject"] = check.subject
+    if check.on_red_main is not None:
+        result["on_red_main"] = check.on_red_main
     write_json(os.path.join(state_dir, host_devcheck.DIR, f"{check_id}.result.json"), result)
     return result
 
