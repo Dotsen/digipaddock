@@ -20,7 +20,9 @@
   import { groupHref } from "../lib/incidentGroups";
   import { checkName, incidentHref } from "../lib/servers";
   import { session } from "../lib/session.svelte";
-  import { actMany, bundleRows, canSelect, groupByType, inbox, rowCount, type InboxRow, type TransitionResult } from "../lib/stores/inbox.svelte";
+  import {
+    actMany, bundleRows, canSelect, deferAfter, deferOn, groupByType, inbox, rowCount, type InboxRow, type StaleCard, type TransitionResult,
+  } from "../lib/stores/inbox.svelte";
   import { synced } from "../lib/synced.svelte";
   import { age } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
@@ -36,8 +38,31 @@
 
   const groups = $derived(groupByType(inbox.decisions));
   const total = $derived(
-    rowCount(inbox.decisions) + inbox.questions.length + inbox.review.length + inbox.incidents.length + inbox.deploys.length,
+    rowCount(inbox.decisions) + inbox.questions.length + inbox.review.length + inbox.incidents.length + inbox.deploys.length
+      + inbox.stale.length,
   );
+
+  // the owner's still Inbox cards: each button moves the card, which leaves the block (KD-9577)
+  let deferring = $state("");
+  let deferDay = $state("");
+  let staleBusy = $state("");
+
+  async function staleRun(card: StaleCard, run: () => Promise<void>, done: Key) {
+    staleBusy = card.id;
+    try {
+      await run();
+      deferring = "";
+      toast(t(done, { card: card.id }));
+    } catch (exc) {
+      toast(errorText(exc), "error");
+      void reload();
+    } finally {
+      staleBusy = "";
+    }
+  }
+
+  // «To Do» only to an agent (a project routed to the owner offers none); a brief rework asks for a comment — on the card
+  const staleActions = (card: StaleCard) => card.actions.filter((a) => a.comment !== "required");
   const stepUp = $derived(picked.some((row) => row.decision.step_up));
   const movable = (card: CardCompact) => session.can("cards.transition", card.project);
   const anyMovable = $derived(inbox.review.some(movable));
@@ -338,6 +363,63 @@
   </div>
 {/if}
 
+{#if inbox.stale.length}
+  <!-- the owner's own Inbox cards nothing moved for days; the daily reminder leads here -->
+  <div class="section-h">{t("inbox.stale")} <span class="n">{inbox.stale.length}</span></div>
+  <p class="hint">{t("inbox.stale.hint", { days: inbox.staleDays })}</p>
+  <div class="list">
+    {#each inbox.stale as card (card.id)}
+      {@const busyHere = staleBusy === card.id}
+      <div class="item stale">
+        <span class="kind" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+        </span>
+        <span>
+          <a class="t" href={`/cards/${card.id}`}>{card.title}</a>
+          <span class="meta"><span class="chip">{card.id}</span><ProjectChip id={card.project} /></span>
+          <span class="buttons">
+            {#each staleActions(card) as action (action.id)}
+              <button class="btn small" type="button" disabled={busyHere || !action.enabled} title={action.message}
+                onclick={() => staleRun(card, () => inbox.staleAct(card, action), "inbox.stale.done")}>
+                {action.id === "start" ? t("inbox.stale.todo", { agent: action.agent }) : t("action.brief")}
+              </button>
+            {/each}
+            <button class="btn small" type="button" disabled={busyHere} aria-expanded={deferring === card.id}
+              onclick={() => ((deferring = deferring === card.id ? "" : card.id), (deferDay = ""))}>
+              {t("inbox.stale.defer")}
+            </button>
+            <button class="btn small ghost" type="button" disabled={busyHere}
+              onclick={() => staleRun(card, () => inbox.staleCancel(card), "inbox.stale.cancelled")}>
+              {t("inbox.stale.cancel")}
+            </button>
+          </span>
+          {#if deferring === card.id}
+            <span class="buttons">
+              <button class="btn small" type="button" disabled={busyHere}
+                onclick={() => staleRun(card, () => inbox.staleDefer(card, deferAfter(3)), "inbox.stale.done")}>
+                {t("inbox.stale.defer_3d")}
+              </button>
+              <button class="btn small" type="button" disabled={busyHere}
+                onclick={() => staleRun(card, () => inbox.staleDefer(card, deferAfter(7)), "inbox.stale.done")}>
+                {t("inbox.stale.defer_1w")}
+              </button>
+              <label class="day">
+                <span class="hint">{t("inbox.stale.defer_date")}</span>
+                <input type="date" bind:value={deferDay} />
+              </label>
+              <button class="btn small primary" type="button" disabled={busyHere || !deferDay}
+                onclick={() => staleRun(card, () => inbox.staleDefer(card, deferOn(deferDay)), "inbox.stale.done")}>
+                {t("defer.save")}
+              </button>
+            </span>
+          {/if}
+        </span>
+        <span class="age">{age(card.updated)}</span>
+      </div>
+    {/each}
+  </div>
+{/if}
+
 {#if results.length}
   <div class="results panel" role="status">
     {#each results as result (result.card)}
@@ -396,6 +478,11 @@
   .s { display: block; color: var(--muted); font-size: var(--fs-md); margin-top: var(--sp-2); }
   .meta { display: flex; gap: var(--sp-6); flex-wrap: wrap; margin-top: 7px; }
   .age { color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
+  /* a still card: its title opens the card, its buttons wrap under it on a phone */
+  .stale a.t { color: var(--text); text-decoration: none; }
+  .stale .buttons { display: flex; gap: var(--sp-6); flex-wrap: wrap; align-items: end; margin-top: var(--sp-8); }
+  .stale .day { display: grid; gap: var(--sp-2); }
+  .hint { color: var(--muted); font-size: var(--fs-sm); margin: 0 0 var(--sp-6); }
   /* a question: the title and the line under it never wrap, the body unfolds below them */
   .q-body { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
   .question .open { all: unset; cursor: pointer; display: block; width: 100%; min-width: 0; }

@@ -170,7 +170,7 @@ def test_a_card_not_yet_on_its_implementer_keeps_the_approval(env):
 
 
 def _rework(env, card):
-    """The owner's "for rework" on the card's page: back to the analyst in Inbox."""
+    """The owner's "for rework" on the card's page: back to the analyst in To Do."""
     revision = env.store.card(card.id).revision
     api.dispatch(
         env.ctx,
@@ -204,12 +204,13 @@ def _again(env, card, labels):
 def test_a_rework_drops_the_size_and_a_new_m_size_waits_for_the_owner(env):
     card, _ = _handoff(env)
     back = _rework(env, card)
-    assert (back.status, back.assignee) == ("Inbox", "@analyst")
+    assert (back.status, back.assignee) == ("To Do", "@analyst")  # the rework is written in To Do (KD-9572)
     assert not [v for v in back.labels if v.startswith("size:")]
     after = _again(env, back, ["brief-ready", "size:M", "spec:implementer"])
-    assert after.status == "Inbox" and [
+    assert after.status == "To Do" and [
         v["approved_by"] for v in briefs.versions(env.store, card.id)
     ] == [autostart.ACTOR, ""]
+    assert briefs.awaiting(env.store, after) == 2  # its implementer waits for the owner's approval
 
 
 def test_a_size_left_on_the_card_never_starts_a_new_version(env):

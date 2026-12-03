@@ -667,7 +667,20 @@ def _user_card_create(ctx, principal, request):
         more = _user_changes(ctx, given, project=project)
         _guard_links(ctx, principal, more)
         values.update(more)
+    if not request.get("assignee") and _briefed_first(ctx, project):
+        # a person's task with no agent named: the analyst writes its brief in To Do first (KD-9572)
+        # the implementer's selection is the brief's to choose: the analyst never holds one it cannot follow
+        labels = [v for v in values.get("labels", ())
+                  if not v.startswith((worker_board.SPEC_PREFIX, specializations.SKILL_PREFIX))]
+        values.update(status="To Do", assignee=ANALYST, labels=labels + [BRIEF_SPEC])
     return _written(_apply(ctx, boss_board.Create(values), card_actor(principal)))
+
+
+def _briefed_first(ctx, project: str) -> bool:
+    """A new card of ``project`` with no agent named goes to the analyst for its brief: there is an analyst, and
+    the project's route is an agent that takes work (a project the owner holds keeps its route)."""
+    routing = ctx.routing()
+    return ANALYST in routing.assignees and routing.projects.get(project) in flow.takers(ctx)
 
 
 def _user_card_edit(ctx, principal, request):
@@ -1235,6 +1248,7 @@ def _worker(op):
                 op == "handoff"
                 and any(v.startswith(worker_board.SPEC_PREFIX) for v in card.labels)
             )
+            record = ctx.store.card(card.id)
             plan = worker_board.plan(
                 op,
                 body,
@@ -1242,6 +1256,8 @@ def _worker(op):
                 card=card,
                 targets=ctx.targets(),
                 specs=ctx.specs() if involved else None,
+                drafting=op == "edit" and briefs.drafting(ctx.store, record),
+                brief_waits=briefs.awaiting(ctx.store, record) if op == "claim" else 0,
             )
         except (worker_board.Refused, boss_board.Refused) as exc:
             raise ApiError("refused", str(exc))
@@ -1432,6 +1448,10 @@ def _promote(ctx, principal, request):
             record = _card(ctx, card.id)
             from kd.cabinet import council_rounds  # at call time: it loads the jobs, which load this module
 
+            # a To Do card is promoted in place only to approve the brief handed in there (KD-9567)
+            in_place = record.status == boss_board.TO_DO
+            if in_place and not briefs.awaiting(ctx.store, record):
+                raise ApiError("refused", f"{card.id} is in To Do: its brief waits for no approval")
             council_rounds.approved_early(ctx, record, by)  # the owner's word ends the brief's council
             approved = briefs.approve(ctx.store, record, by=by)  # the start approves the brief's version (R17)
             if approved is not None and approved.get("stages"):  # a brief with stages: the aggregate
@@ -1443,6 +1463,8 @@ def _promote(ctx, principal, request):
                 written = _apply(ctx, boss_board.Edit(card.id, plan.revision, changes), by,
                                  {"wake": False} if quiet else None,
                                  promoting=True)  # the approval records the promote after this edit: keep it open
+                if in_place and not quiet:  # no status moved: the approval itself brings the card to its taker
+                    written = ctx.store.wake_card(card.id, actor=by, agent=written.assignee)
             effects.brief_grant(ctx, written, by=by)  # the "Operations" of the approved brief
             return _written(written)
     except briefs.Stale as exc:
@@ -1506,12 +1528,20 @@ def _list(ctx, principal, request):
         filters["ids"] = list(_visible_card(ctx, principal, request["deps_of"]).dependencies)
     deferred, woken = defers.active_map(ctx.store), defers.woken_map(ctx.store)
     gathered = councils.open_map(ctx.store)  # named only on a card whose council has not ended
+    awaiting = decisions.Decisions(ctx.store).awaiting_cards(ctx.now())
+    records = [r for r in ctx.store.cards(**filters) if visible(ctx, principal, r.project)]
+    # the owner's own Inbox card: its last edit beyond a comment (KD-9577) — the watch's owner_inbox_stale reads it
+    edited = owner_inbox.edited_map(ctx.store, (r.id for r in records if owner_inbox.held(r)))
     return {
         "cards": [
             {**compact(r), "defer": defers.view(deferred.get(r.id)), "woken": woken.get(r.id, ""),
-             **({"councils": [c["kind"] for c in gathered[r.id]]} if r.id in gathered else {})}
-            for r in ctx.store.cards(**filters)
-            if visible(ctx, principal, r.project)
+             **({"edited": edited.get(r.id, "")} if owner_inbox.held(r) else {}),
+             **({"councils": [c["kind"] for c in gathered[r.id]]} if r.id in gathered else {}),
+             # a To Do card's handed-in brief waits for its approval (KD-9567): the watch's brief_ready reads it
+             **({"brief_waits": True} if briefs.awaiting(ctx.store, r) else {}),
+             # an owner's decision is open on it (KD-9568): the watch's inbox_agent counts the card routed
+             **({"awaiting_owner": True} if r.id in awaiting else {})}
+            for r in records
         ]
     }
 
@@ -1978,6 +2008,8 @@ def _decision_open(ctx, principal, request):
                     f" (round {reading['round']} of {reading['rounds_max']})",
                     reason=IN_COUNCIL,
                 )
+            if kind == "promote" and card.status == boss_board.TO_DO and not briefs.awaiting(ctx.store, card):
+                raise ApiError("refused", f"{card.id} is in To Do: its brief waits for no approval")
             payload = _boss_payload(ctx, kind, card, payload)
         elif kind == "admin_plan" and isinstance(payload, Mapping) and payload.get("policy") == FACTORY_POLICY:
             payload = _factory_payload(ctx, agent, card, payload)
@@ -2503,7 +2535,9 @@ def inbox_count(ctx, principal) -> int:
     hidden = stage_gate.hidden_ids(ctx.store)  # a chain plan's stage the coordinator still decides on
     review = [c for c in review["cards"] if c["id"] not in deferred and c["id"] not in hidden]
     failed = len(deploys.alerts(ctx.store)) if allowed(ctx, principal, "deploys.read") else 0  # deploys nobody saw
-    return len(rows) + len(review) + len(incidents.collapse(incidents.alarms(ctx, principal))) + failed
+    # the owner's own Inbox cards nothing moved for days (KD-9577): counted without their actions
+    stale = len(owner_inbox.stale(ctx, principal, actions=False))
+    return len(rows) + len(review) + len(incidents.collapse(incidents.alarms(ctx, principal))) + failed + stale
 
 
 def _push_sent(ctx, principal, request):
@@ -2627,6 +2661,8 @@ from kd.cabinet import monitor_test  # noqa: E402,F401 — the owner's test crit
 from kd.cabinet import monitor_windows  # noqa: E402,F401 — the sysadmin's plan windows, the same way
 from kd.cabinet import defers  # noqa: E402 — a card put off until a time, the same way
 from kd.cabinet import deploys  # noqa: E402 — the projects' deploys and their runs, the same way
+from kd.cabinet import owner_inbox  # noqa: E402 — the owner's still Inbox cards in the inbox (KD-9577)
+from kd.cabinet import agent_turns  # noqa: E402,F401 — the agents' turns for kd-alert (KD-9578), the same way
 
 OPS.update(voice.OPS)  # "Retry" of a transcription
 

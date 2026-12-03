@@ -221,7 +221,12 @@ is off; root never runs the vendor's install script):
    `work/.claude`, and a denied entry a stub lacks fails every command (`bwrap: Can't create file at
    …/work/.git/…` or `…/work/.claude/…`) — add it to `WORK_GIT_STUB` or `WORK_CLAUDE_STUB` in
    `common/kd/policy.py`. Then run a few dozen sandboxed commands of one agent at once: none may fail with
-   `bwrap: Can't find source path`.
+   `bwrap: Can't find source path`. Then start eight sessions of one agent at once, each running sandboxed
+   commands, and end one of them: the other seven go on with no error about a missing settings file. Each session
+   keeps Claude Code's temp files in its own folder, `/tmp/kd-sessions-<uid>/<pid>-…` (`TMPDIR` and
+   `CLAUDE_CODE_TMPDIR`, `common/kd/session_tmp.py`), because Claude Code puts the `--settings` JSON there in a file
+   named by its hash, the same for every session of an agent. A version that no longer takes its temp folder from
+   these variables brings the shared file back: a session ending takes it from under the others.
 3. Release. Every role's `new_agent.sh --verify` now differs, so the release reinstalls each role once; the first
    reinstall downloads the build, checks its sha256 and only then swaps `/opt/digipaddock-claude/claude` in one rename.
    By hand, at once: `bash /opt/digipaddock/common/install/claude_setup.sh install` (or `bootstrap.sh base`).

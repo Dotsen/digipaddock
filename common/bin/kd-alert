@@ -32,9 +32,24 @@ and systemd being root's:
   with its link. The pass moves on whether Telegram took it or not: the cabinet keeps them, the journal the text;
 - every new critical incident: opened crit, or warn -> crit (``incident.worse`` at crit; a warn never worsens to
   anything else), with its page — the owner's test alert as well; an imported one is history, and a platform
-  incident acknowledged or muted («Принять», «Заглушить») is silent.
+  incident acknowledged or muted («Принять», «Заглушить») is silent;
+- agents that do not work (KD-9578): the cabinet's ``agents.turns`` of the last AGENTS_WINDOW
+  (kd.cabinet.agent_turns: a failed session, a missing key, a Bash call the sandbox refused). An agent is down with
+  AGENTS_ERRORS error turns or more after its last clean one; AGENTS_DOWN agents down or more is the ``crit``
+  incident ``platform:agents:down`` with the agents and their errors — its opening goes to Telegram as every new
+  critical incident, and while they stay down the watch repeats it once in MIN_INTERVAL (not when it is
+  acknowledged or muted). Once every agent the alarm saw down has had a clean turn the incident closes with one
+  message (errors that only aged out of the window are no recovery). The alarm's state is the cabinet's
+  ``alert-agents``, written after its word, so a pass that failed says it again.
+
+kd-alert --agents-down <from> <to> — the same rule over a past span (ISO moments with a zone: ``2026-12-03T00:31Z`` or an offset),
+minute by minute as the timer runs it: it prints each moment the alarm would start, repeat or end, and sends,
+opens and records nothing.
 """
+import calendar
 import os
+from collections import Counter
+from datetime import datetime, timezone
 import json
 import re
 import socket
@@ -91,6 +106,15 @@ UNIT_QUIET = 15 * 60  # a unit's P-n closes once it ran this long without failin
 VALUE_MAX = 200  # the cabinet's incident value
 LEVEL = {"critical": "crit", "warn": "warn"}
 FEED_PATH = "/feed"  # where a notice without a card is a line (kd.cabinet.notify.FEED_URL)
+# agents that do not work (KD-9578)
+AGENTS_KEY = "alert-agents"  # the cabinet's state: {since, sent} while the alarm is on
+AGENTS_INCIDENT = "platform:agents:down"
+AGENTS_WINDOW = 30 * 60
+AGENTS_ERRORS = 2  # an agent's error turns after its last clean one
+AGENTS_DOWN = 2  # agents down for the alarm
+AGENTS_SPAN = 24 * 60 * 60  # one agents.turns read at most (kd.cabinet.agent_turns.SPAN_MAX_H)
+AGENTS_STEP = 60  # the timer's beat: a past span is replayed minute by minute
+DRY_RUN = "--agents-down"
 
 
 def read_journal(unit, invocation=None):
@@ -338,7 +362,8 @@ def resolve_item(row, now):
 
 
 def platform_pass(call, now, host, age, failed, stderr):
-    """The platform's incidents the watch keeps → the ids acknowledged or muted now, which the relay keeps silent.
+    """The platform's incidents the watch keeps → (the ids acknowledged or muted now, which the relay keeps silent;
+    the incidents not resolved, by key) — None when the cabinet did not list them.
 
     The Claude token: warn from TOKEN_WARN_DAYS of its year, crit in its last TOKEN_CRITICAL_DAYS days and after it —
     pushed when there is no open P-n of it or it is to rise to crit, closed by a new token; a unit's P-n closes once
@@ -355,7 +380,7 @@ def platform_pass(call, now, host, age, failed, stderr):
 
     found = cabinet({"op": "incident.list", "server": PLATFORM, "limit": 500}, "the platform's incidents are not read")
     if found is None:
-        return frozenset()
+        return frozenset(), None
     rows, stamp = found["items"], iso(now)
     quiet = frozenset(r["id"] for r in rows
                       if r.get("status") == "acknowledged" or (r.get("muted_until") or "") > stamp)
@@ -380,7 +405,142 @@ def platform_pass(call, now, host, age, failed, stderr):
         for result in (answer or {}).get("results", []):
             if result.get("error"):
                 print(f"kd-alert watch: {result.get('key')}: {result['error']}", file=stderr)
-    return quiet
+    return quiet, active
+
+
+def epoch(stamp):
+    return float(calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")))
+
+
+def agents_down(turns, now):
+    """{agent: its errors} of the agents down at ``now``: AGENTS_ERRORS error turns or more in the last
+    AGENTS_WINDOW after their last clean turn there."""
+    edge, stamp = iso(now - AGENTS_WINDOW), iso(now)
+    errors = {}
+    for turn in turns:
+        if not edge <= turn["at"] <= stamp:
+            continue
+        if turn["error"]:
+            errors.setdefault(turn["agent"], []).append(turn["error"])
+        else:
+            errors.pop(turn["agent"], None)
+    return {agent: found for agent, found in sorted(errors.items()) if len(found) >= AGENTS_ERRORS}
+
+
+def agents_line(down):
+    """«@analyst — exit 1 ×2; @dev — bwrap ×3»: each agent down with its errors, the most frequent first."""
+    return "; ".join(
+        f"@{agent} — " + ", ".join(error if n == 1 else f"{error} ×{n}" for error, n in Counter(found).most_common())
+        for agent, found in down.items())
+
+
+def agents_clean(turns, now):
+    """The agents whose last turn in the last AGENTS_WINDOW is clean."""
+    edge, stamp, last = iso(now - AGENTS_WINDOW), iso(now), {}
+    for turn in turns:
+        if edge <= turn["at"] <= stamp:
+            last[turn["agent"]] = not turn["error"]
+    return {agent for agent, clean in last.items() if clean}
+
+
+def agents_step(state, down, clean, now):
+    """(the alarm's state, what to say): ``down`` — it starts, ``again`` — still down MIN_INTERVAL after the last
+    word, ``up`` — every agent the alarm saw down has had a clean turn since; None — nothing. The state's
+    ``agents`` are those still waiting for their clean turn: an agent whose errors only aged out of the window, never
+    run again, keeps the alarm on — silent while fewer than AGENTS_DOWN are down."""
+    if not state and len(down) < AGENTS_DOWN:
+        return state, None
+    if not state:
+        return {"since": iso(now), "sent": iso(now), "agents": sorted(down)}, "down"
+    waiting = sorted((set(state.get("agents") or ()) | set(down)) - clean)
+    state = {**state, "agents": waiting}
+    if len(down) >= AGENTS_DOWN and now - epoch(state["sent"]) >= MIN_INTERVAL:
+        return {**state, "sent": iso(now)}, "again"
+    if not waiting:
+        return None, "up"
+    return state, None
+
+
+AGENTS_TEXT = {"down": "notice.alert.agents_down", "again": "notice.alert.agents_again", "up": "notice.alert.agents_up"}
+
+
+def agents_text(what, host, down):
+    return render(AGENTS_TEXT[what], {"host": host, "agents": agents_line(down)})
+
+
+def agents_pass(call, now, host, quiet, active, duplicate, stderr):
+    """The agents that do not work: the alarm's start opens ``platform:agents:down`` (its Telegram is the relay's of a
+    new critical incident; the watch's own when the cabinet did not open a new one), a repeat is the watch's own
+    message, the end closes the incident with one message."""
+    try:
+        turns = call({"op": "agents.turns", "since": iso(now - AGENTS_WINDOW), "until": iso(now + 1)})["turns"]
+        state = call({"op": "state.get", "key": AGENTS_KEY}).get("value")
+    except Exception as exc:  # noqa: BLE001 — only the cabinet's own errors; a bug fails the unit (its alert)
+        if not hasattr(exc, "kind"):
+            raise
+        print(f"kd-alert watch: the agents' turns are not read ({exc.kind}: {exc})", file=stderr)
+        return
+    before = state if isinstance(state, dict) else None
+    down = agents_down(turns, now)
+    state, what = agents_step(before, down, agents_clean(turns, now), now)
+    if what is None:
+        if state != before:
+            call({"op": "state.set", "key": AGENTS_KEY, "value": state})
+        return
+    text = agents_text(what, host, down)
+    row = (active or {}).get(AGENTS_INCIDENT)
+    page = f"/incidents/{row['id']}" if row is not None else ALERTS_PATH
+    if what == "up":
+        if active is None:  # the incidents are not read: the next pass closes it, the alarm stays on till then
+            return
+        if row is not None:
+            call({"op": "monitor.push", "items": [resolve_item(row, now)]})
+        duplicate(text, page)
+        call({"op": "state.set", "key": AGENTS_KEY, "value": state})  # the last: a failure above says it again
+        return
+    item = incident_item(AGENTS_INCIDENT, "agents", "down", "crit", agents_line(down), text, now, f"agents:{what}")
+    try:
+        (result,) = call({"op": "monitor.push", "items": [item]})["results"]
+    except Exception as exc:  # noqa: BLE001 — only the cabinet's own errors; a bug fails the unit (its alert)
+        if not hasattr(exc, "kind"):
+            raise
+        print(f"kd-alert watch: the agents' incident is not opened ({exc.kind}: {exc})", file=stderr)
+        result = {"error": exc.kind}
+    silent = row is not None and row.get("id") in quiet  # acknowledged or muted: the cabinet has it, no Telegram
+    if not silent and (what == "again" or result.get("error") or not result.get("new")):
+        duplicate(text, page)
+    call({"op": "state.set", "key": AGENTS_KEY, "value": state})  # the last: a failure above says it again
+
+
+def moment(text):
+    """An ISO moment with its zone (``Z`` or an offset) → (epoch, its zone)."""
+    found = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if found.tzinfo is None:
+        raise ValueError(f"{text}: no zone")
+    return found.timestamp(), found.tzinfo
+
+
+def dry_run(start, end, call, out, host):
+    """The rule over [start, end] minute by minute, as the timer runs it: the moments the alarm starts, repeats and
+    ends, in ``start``'s zone; nothing is sent, opened or recorded."""
+    (first, zone), (last, _) = moment(start), moment(end)
+    turns, edge = [], first - AGENTS_WINDOW
+    while edge <= last:
+        until = min(last + 1, edge + AGENTS_SPAN)
+        turns += call({"op": "agents.turns", "since": iso(edge), "until": iso(until)})["turns"]
+        edge = until
+    state, said = None, 0
+    now = first
+    while now <= last:
+        down = agents_down(turns, now)
+        state, what = agents_step(state, down, agents_clean(turns, now), now)
+        if what is not None:
+            at = datetime.fromtimestamp(now, timezone.utc).astimezone(zone).isoformat(timespec="minutes")
+            print(f"{at} {agents_text(what, host, down)}", file=out)
+            said += 1
+        now += AGENTS_STEP
+    print(f"{len(turns)} turns, {said} moments", file=out)
+    return 0
 
 
 def watch(call=None, socket_up=cabinet_socket_up, clock=time.time, stamp_dir=STAMP_DIR, sender=None, base=None,
@@ -423,7 +583,13 @@ def watch(call=None, socket_up=cabinet_socket_up, clock=time.time, stamp_dir=STA
         os.remove(miss)
     except OSError:
         pass
-    quiet = platform_pass(call, now, host, token_age, failed, stderr)
+    quiet, active = platform_pass(call, now, host, token_age, failed, stderr)
+
+    def tell(text, path):
+        if not duplicate(text + (f"\n{base}{path}" if base else "")):
+            print(text, file=stderr)
+
+    agents_pass(call, now, host, quiet, active, tell, stderr)
     if not isinstance(cursor, int) or isinstance(cursor, bool):  # the first pass: from the journal's end
         newest = call({"op": "events.since", "before": NEWEST, "limit": 1})["events"]
         call({"op": "state.set", "key": WATCH_KEY, "value": newest[0]["seq"] if newest else 0})
@@ -453,6 +619,21 @@ def main(argv=None, journal=read_journal, clock=time.time, stamp_dir=STAMP_DIR, 
     if argv == [WATCH]:
         return watch()
     stderr = stderr or sys.stderr
+    if argv[:1] == [DRY_RUN]:
+        call = cabinet_caller()
+        try:
+            if len(argv) != 3 or call is None:
+                raise ValueError("no span" if call is not None else "no cabinet on this host")
+            return dry_run(argv[1], argv[2], call, sys.stdout, hostname or socket.gethostname())
+        except ValueError as exc:
+            print(f"usage: kd-alert {DRY_RUN} <from> <to> (ISO with a zone: 2026-12-03T00:31Z or an offset): {exc}",
+                  file=stderr)
+            return 2
+        except Exception as exc:  # noqa: BLE001 — the cabinet's own errors; anything else is a bug to see
+            if not hasattr(exc, "kind"):
+                raise
+            print(f"kd-alert: the agents' turns are not read ({exc.kind}: {exc})", file=stderr)
+            return 1
     env = os.environ if env is None else env
     if len(argv) != 1 or not NAME_RE.match(argv[0]):
         print("usage: kd-alert <name> (a-z, 0-9, _-, up to 32 characters)", file=stderr)

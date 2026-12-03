@@ -521,6 +521,14 @@ def test_promote_refusals(status, assignee):
         bb.plan(req("promote", c), ROUTING, c)
 
 
+def test_promote_of_a_to_do_brief_keeps_the_status():
+    # KD-9572: a brief handed in on a To Do card — its approval is the start, the card stays in To Do (the cabinet
+    # checks that its last version waits for it)
+    c = card(status="To Do", assignee="@dev", labels=["brief-ready", "spec:implementer"])
+    edit = bb.plan(req("promote", c, reason="ТЗ v1"), ROUTING, c)
+    assert edit == bb.Edit("KD-7", 3, comment("[boss] To Do: ТЗ v1"))
+
+
 def test_promote_refuses_a_project_outside_routes():
     c = card(status="Inbox", assignee="@dev", project="misc")
     with pytest.raises(bb.Refused, match="project"):

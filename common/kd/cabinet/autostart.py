@@ -3,7 +3,9 @@
 The analyst sizes every brief it hands over: a ``size:S``, ``size:M`` or ``size:L`` label beside ``brief-ready``.
 An S brief needs no "Approve": when the analyst's handoff sets ``brief-ready`` on an S card in Inbox, the cabinet
 approves that version and moves the card to To Do on its implementer in the same transaction, and tells the owner
-in the card's thread; the owner may still send it back (a message in the thread, or the card to Inbox).
+in the card's thread; the owner may still send it back (a message in the thread, or the card to Inbox). A brief
+handed in on a To Do card (KD-9567) is approved the same way and the card stays in To Do: the handoff's wake of its
+implementer, held while the version waited (``commands.BRIEF_WAITS``), goes with the approval.
 
 The analyst never sizes as S what touches servers, writes to production, secrets, security or money; the cabinet
 checks what it can see on its own: a brief with "Operations" (a grant) or "Stages", a card for the servers' agent,
@@ -66,7 +68,7 @@ def on_brief_version(ctx, event: Mapping) -> bool:
     sizes = [v for v in record.labels if v.startswith(briefs.SIZE)]
     if (
         sizes != [SMALL]
-        or record.status != "Inbox"
+        or record.status not in ("Inbox", "To Do")
         or briefs.BRIEF_READY not in record.labels
     ):
         return False
@@ -92,18 +94,16 @@ def on_brief_version(ctx, event: Mapping) -> bool:
         )
         return False
     briefs.approve(s, record, by=ACTOR)
-    after = s.edit_card(
-        record.id,
-        None,
-        {
-            "status": "To Do",
-            "comment": {
-                "text": f"[{ACTOR}] To Do: ТЗ v{seen['version']} размера S — в работу без «Одобрить»",
-                "author": ACTOR,
-            },
+    changes = {
+        "comment": {
+            "text": f"[{ACTOR}] To Do: ТЗ v{seen['version']} размера S — в работу без «Одобрить»",
+            "author": ACTOR,
         },
-        actor=ACTOR,
-    )
+    }
+    if record.status == "Inbox":
+        changes["status"] = "To Do"
+    # in To Do the handoff's own wake of the taker waited for this approval (commands.BRIEF_WAITS): it goes now
+    after = s.edit_card(record.id, None, changes, actor=ACTOR)
     notices.post_in_tx(
         s,
         source=SOURCE,

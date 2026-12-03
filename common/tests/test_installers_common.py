@@ -389,8 +389,10 @@ def _launch_code() -> str:
     return "\n".join(ln for ln in _read("bin/agent-launch").splitlines() if not ln.lstrip().startswith("#"))
 
 
-# claude starts through kd.secret_fd, which hands it the credential by a pipe
-EXEC_CLAUDE = "exec /usr/bin/python3 -I /opt/digipaddock/common/kd/secret_fd.py /opt/digipaddock-claude/claude"
+# claude starts in its own temp folder (kd.session_tmp, KD-9579), through kd.secret_fd, which hands it the
+# credential by a pipe
+EXEC_CLAUDE = ("exec /usr/bin/python3 -I /opt/digipaddock/common/kd/session_tmp.py /tmp"
+               " /usr/bin/python3 -I /opt/digipaddock/common/kd/secret_fd.py /opt/digipaddock-claude/claude")
 
 
 def test_agent_launch_runs_only_the_strict_session():

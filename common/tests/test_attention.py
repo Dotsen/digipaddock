@@ -106,6 +106,29 @@ def test_new_card_revision_is_a_new_event(state):
     assert events[("route_mismatch", "KD-1", REV2)]["state"] == "pending"
 
 
+def test_a_first_seen_escalation_counts_from_the_events_creation(state):
+    # KD-9568: inbox_agent goes to the owner escalateAfterHours after the automaton first saw it, whatever its revisions
+    after = {"inbox_agent": timedelta(hours=8)}
+    seen = rep(ev("inbox_agent"))
+    assert len(at.observe(state, seen, NOW, ids(), escalate_after=after)) == 1
+    (event_id,) = load(state)
+    at.mark_dispatched(state, [event_id], NOW)
+    later = rep(ev("inbox_agent", revision=REV2))  # a new revision keeps the event and its age
+    assert at.observe(state, later, NOW + timedelta(hours=8) - timedelta(seconds=1), escalate_after=after) == []
+    assert at.owner_due(state) == []
+    assert at.observe(state, later, NOW + timedelta(hours=8), escalate_after=after) == [event_id]
+    event = load(state)[event_id]
+    assert (event["state"], event["level"], event["notify"]) == ("escalated", "escalate", "owner")
+    assert [e["id"] for e in at.owner_due(state)] == [event_id]
+    at.mark_owner_notified(state, [event_id], NOW)
+    assert at.observe(state, later, NOW + timedelta(hours=9), escalate_after=after) == []
+    assert at.owner_due(state) == []
+    # without the term (the rule switched off, or another rule) nothing is raised
+    other = str(state) + ".2"
+    at.observe(other, seen, NOW, ids())
+    assert at.observe(other, seen, NOW + timedelta(days=3)) == []
+
+
 def test_escalation_is_a_transition_reported_once(state):
     at.observe(state, rep(ev("in_progress_idle", notify="assignee")), NOW, ids())
     (event_id,) = load(state)

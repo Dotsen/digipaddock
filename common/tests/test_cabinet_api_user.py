@@ -33,7 +33,8 @@ def test_projects_are_the_cabinets_table_read_at_every_call(tmp_path):
     assert exc.value.kind == "invalid"
     env.store.seed_projects([{"id": "site", "name": "Сайт", "route": "@sysadmin"}])
     card = api.dispatch(env.ctx, person("owner"), {"op": "user.card.create", "title": "Форма", "project": "site"})
-    assert (card["card"]["project"], card["card"]["assignee"]) == ("site", "@sysadmin")
+    # no agent named: the analyst writes its brief first (KD-9572); the route is whom the brief starts
+    assert (card["card"]["project"], card["card"]["assignee"], card["card"]["status"]) == ("site", "@analyst", "To Do")
     assert "site" in api.dispatch(env.ctx, person("owner"), {"op": "user.me"})["projects"]
     assert "site" not in api.dispatch(env.ctx, person("anna"), {"op": "user.me"})["projects"]
 
@@ -43,7 +44,7 @@ def test_a_route_to_an_agent_the_registry_lacks_keeps_the_board_up(tmp_path):
     env = _env(tmp_path)
     env.store.seed_projects([{"id": "old", "name": "Old", "route": "@retired"}])
     card = api.dispatch(env.ctx, person("owner"), {"op": "user.card.create", "title": "x", "project": "digipaddock"})
-    assert card["card"]["assignee"] == "@dev"
+    assert card["card"]["assignee"] == "@analyst"  # its brief first (KD-9572), started on the route @dev
     # ...but a gone agent is no target: not for the stale project's new cards, not for any card's assignee
     assert "@retired" not in api.dispatch(env.ctx, person("owner"), {"op": "assignee.list"})["assignees"]
     with pytest.raises(api.ApiError) as exc:
@@ -61,7 +62,7 @@ def test_owner_creates_moves_and_comments_a_card(tmp_path):
     out = api.dispatch(
         env.ctx,
         person("owner"),
-        {"op": "user.card.create", "title": "Nginx cache", "project": "digipaddock"},
+        {"op": "user.card.create", "title": "Nginx cache", "project": "digipaddock", "assignee": "@dev"},
     )
     card = out["card"]
     assert (
@@ -421,7 +422,7 @@ def test_owner_takes_a_card_into_work(tmp_path):
 
 
 def test_owner_asks_the_analyst_for_a_brief(tmp_path):
-    """The card goes to @analyst in Inbox with spec:task-brief (other spec labels and a stale brief-ready
+    """The card goes to @analyst in To Do with spec:task-brief (other spec labels and a stale brief-ready
     dropped), a comment says so and the analyst is woken; without an analyst on the host — unavailable."""
     env = _env(tmp_path)
     card = env.card(status="To Do", labels=["ui", "spec:implementer", "brief-ready"])
@@ -430,7 +431,7 @@ def test_owner_asks_the_analyst_for_a_brief(tmp_path):
         person("owner"),
         {"op": "user.card.brief", "card": card.id, "revision": card.revision, "comment": "Уточни сроки"},
     )["card"]  # an old brief-ready card is a legacy brief: its rework takes a comment
-    assert out["status"] == "Inbox" and out["assignee"] == "@analyst"
+    assert out["status"] == "To Do" and out["assignee"] == "@analyst"
     assert out["labels"] == ["ui", "spec:task-brief"]
     assert env.store.messages(card.id)[-1]["body"] == "[owner] ТЗ: на доработку — Уточни сроки"
     assert _kinds(env)[-1][0] == "card.wake" and _kinds(env)[-1][2]["agent"] == "@analyst"

@@ -173,6 +173,40 @@ def test_instruction_states_the_boundaries():
         assert phrase in text, phrase
 
 
+def test_a_to_do_brief_is_proposed_in_place():
+    # KD-9572: a brief is ordered and handed in on a To Do card too; BOSS proposes it there and never sends the card
+    # back to Inbox
+    text = _instruction()
+    assert "`request-brief`, in Inbox or To Do" in text and "never return a To Do card to Inbox" in text
+    attention = (HERE / "playbooks" / "attention.md").read_text(encoding="utf-8")
+    assert "in To Do with the version not yet approved" in attention and "never send it back to Inbox" in attention
+    routing = (HERE / "playbooks" / "routing.md").read_text(encoding="utf-8")
+    assert "the card keeps its status — Inbox or To Do" in routing
+    assert "never return a To Do card to Inbox for its brief" in routing
+
+
+def test_an_agents_inbox_card_is_routed_in_the_same_tick():
+    # KD-9568: inbox_agent wakes BOSS at once; it routes the card in that tick, the owner hears of it after 8 hours
+    attention = (HERE / "playbooks" / "attention.md").read_text(encoding="utf-8")
+    rows = {line.split("`")[1]: line for line in attention.splitlines() if line.startswith("| `")}
+    for phrase in ("in the same tick", "`request-brief`", "`propose-promote`", "`close-duplicate`",
+                   "`close-cancelled` only on his word", "In doubt — `request-brief`", "8 hours", "`escalate`"):
+        assert phrase in rows["inbox_agent"], phrase
+    assert "`inbox_agent`'s, not this rule's" in rows["inbox_waiting"]
+    assert "`overdue`, `inbox_agent`) are one per card" in attention
+    routing = (HERE / "playbooks" / "routing.md").read_text(encoding="utf-8")
+    for phrase in ("An agent's card in Inbox", "an `inbox_agent` event", "in the same tick, never wait for the morning report",
+                   "no servers, prod, secrets or money", "`close-cancelled` only on his word"):
+        assert phrase in routing, phrase
+    text = _instruction()
+    assert "An `inbox_agent` event — an agent's Inbox card nobody routed: route it in the same tick" in text
+    assert "`request-brief`, `propose-promote` or a close with its reason" in text
+    roles = (REPO / "docs" / "roles.md").read_text(encoding="utf-8")
+    for phrase in ("the stall detector's `inbox_agent` rule wakes the coordinator on its first pass",
+                   "`escalateAfterHours` (8) after the event first came", "`inbox_waiting` reminder no longer repeats"):
+        assert phrase in roles, phrase
+
+
 def test_agent_handoff_is_routed_and_promoted_at_once():
     # an agent hands a part of its task to @boss (label from:<agent>); BOSS routes it and proposes it to the
     # owner right away (propose-promote; his approval in the cabinet moves it); the blocked card

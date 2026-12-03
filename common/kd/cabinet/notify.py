@@ -77,6 +77,8 @@ CHAT_DELAY = 2  # seconds a chat reply waits for the person's open chat to read 
 FEED_URL = "/feed"
 BOARD_URL = "/board"
 DASHBOARD_URL = "/"
+# a notice that leads to a page of its own: the owner's stale Inbox cards have their actions in the inbox (KD-9577)
+NOTICE_URLS = {"notice.watch.owner_inbox": "/inbox"}
 SKIP_LIMIT = 3  # events in a row the notifier may skip on its own failure before it stops
 
 
@@ -633,7 +635,7 @@ class Notifier:
                 tag=f"notice:{payload.get('source', '')}",
                 title=i18n.t(person["lang"], f"push.{kind}", card=f" · {card.id}" if card is not None else ""),
                 body=(i18n.render(person["lang"], payload) or "")[:BODY_MAX],
-                url=config.card_url("", card.id) if card is not None else FEED_URL,
+                url=config.card_url("", card.id) if card is not None else NOTICE_URLS.get(payload.get("key"), FEED_URL),
                 now=now,
                 loud=kind in LOUD,
             )

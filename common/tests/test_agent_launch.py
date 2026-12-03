@@ -1147,6 +1147,8 @@ class Launcher:
         self.registry, self.plan = self.tmp / "agents.json", self.tmp / "plan.txt"
         # root's Claude Code (/opt/digipaddock-claude) and a copy an older install left in the home: only the first runs
         self.claude_dir = self.tmp / "opt-claude"
+        self.systmp = self.tmp / "systmp"  # the host's /tmp, where each session gets its own folder (KD-9579)
+        self.systmp.mkdir()
         (self.home / ".local" / "bin").mkdir(parents=True)
         self.claude_dir.mkdir()
         self.bin.mkdir()
@@ -1226,6 +1228,7 @@ class Launcher:
             ("/opt/digipaddock/common", self.common.as_posix()),
             ("/srv/digipaddock-agents", self.srv.as_posix()),
             ("/usr/bin/python3", _shell_path(self.bin / "python3")),
+            ("session_tmp.py /tmp ", f"session_tmp.py {_shell_path(self.systmp)} "),
         ):
             assert old in text, old
             text = text.replace(old, new)
@@ -1550,6 +1553,24 @@ def test_session_mode_execs_stream_json_with_model_and_strict_settings(tmp_path,
     # system config
     assert env["GIT_CEILING_DIRECTORIES"] == folder and env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert run.sudo is None
+
+
+@needs_bash
+@pytest.mark.skipif(os.name != "posix", reason="the session's own folder: POSIX only")
+def test_two_sessions_of_an_agent_get_own_temp_folders_removed_at_their_end(tmp_path, policies):
+    # KD-9579: Claude Code keeps the --settings JSON in its temp folder under the settings' hash; one folder per
+    # session, so one session's end takes nothing of another's
+    h, plan, first = _session_run(tmp_path, policies, "--session")
+    assert first.code == 0, first.stderr
+    second = h.run(LAUNCHER, "boss", user="digi-boss")
+    assert second.code == 0, second.stderr
+    folders = [run.claude_env["TMPDIR"] for run in (first, second)]
+    assert folders[0] != folders[1]
+    parent = h.systmp / f"kd-sessions-{os.geteuid()}"
+    for run, folder in zip((first, second), folders):
+        assert run.claude_env["CLAUDE_CODE_TMPDIR"] == folder and Path(folder).parent == parent
+        assert run.claude[1:3] == ["--settings", plan.settings]  # the settings stay the compiled JSON
+    assert list(parent.iterdir()) == []
 
 
 TOKEN_FD, API_KEY_FD = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"

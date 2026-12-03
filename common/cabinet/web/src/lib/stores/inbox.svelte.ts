@@ -1,7 +1,8 @@
 // What waits for the person: decisions they may take (with each one's view and card), agents' questions,
-// cards in Review, failed deploys that woke cards. Review cards can be moved in a batch, one PATCH per card with its own revision.
-import { ApiError, apiGet, apiPost } from "../api";
-import type { CardCompact, Decision, DecisionItem, DecisionView, DeployAlert, Incident } from "../types";
+// cards in Review, failed deploys that woke cards, the owner's own Inbox cards nothing moved for days (with their
+// actions). Review cards can be moved in a batch, one PATCH per card with its own revision.
+import { ApiError, apiGet, apiPatch, apiPost } from "../api";
+import type { CardAction, CardCompact, Decision, DecisionItem, DecisionView, DeployAlert, Incident } from "../types";
 
 export interface InboxRow {
   decision: Decision;
@@ -96,12 +97,25 @@ export async function actMany(
   return results;
 }
 
+/** The owner's own Inbox card nothing moved for days, with the card's start (to its project's agent) and brief. */
+export interface StaleCard extends CardCompact {
+  actions: CardAction[];
+}
+
+/** «+N days»: the moment itself, N days from now. */
+export const deferAfter = (days: number, now = Date.now()) => new Date(now + days * 86_400_000).toISOString();
+
+/** «Until a date»: that day at 10:00 on the person's own clock (the backend reads the page's local moment). */
+export const deferOn = (day: string) => `${day}T10:00`;
+
 interface InboxAnswer {
   decisions: Decision[];
   questions: Decision[];
   review: CardCompact[];
   incidents?: Incident[]; // open crit nobody acknowledged or muted (an older cabinet sends none)
   deploys?: DeployAlert[]; // failed runs that ended cards' deploy waits, nobody saw yet
+  stale?: StaleCard[]; // the owner's own Inbox cards nothing moved for days (KD-9577)
+  stale_days?: number; // the rule's threshold
 }
 
 class Inbox {
@@ -110,12 +124,45 @@ class Inbox {
   review = $state<CardCompact[]>([]);
   incidents = $state<Incident[]>([]);
   deploys = $state<DeployAlert[]>([]);
+  stale = $state<StaleCard[]>([]);
+  staleDays = $state(0);
   loaded = $state(false);
 
   /** Someone saw the failed run: it leaves the inbox. */
   async seen(alert: DeployAlert) {
     await apiPost("/api/deploys/alerts/seen", { project: alert.project, run: alert.run });
     this.deploys = this.deploys.filter((a) => a.project !== alert.project || a.run !== alert.run);
+  }
+
+  // each of a still card's buttons moves it, and a moved card leaves the block
+  private drop(card: StaleCard) {
+    this.stale = this.stale.filter((c) => c.id !== card.id);
+  }
+
+  /** «To Do» (the card's start to its project's agent) or «Write a brief» (to the analyst). */
+  async staleAct(card: StaleCard, action: CardAction) {
+    await apiPost(`/api/cards/${encodeURIComponent(card.id)}/act`, {
+      action: action.id,
+      revision: card.revision,
+      ...(typeof action.brief_version === "number" ? { brief_version: action.brief_version } : {}),
+    });
+    this.drop(card);
+  }
+
+  /** «Put off until…»: a moment with its zone (`deferAfter`) or the page's local one (`deferOn`). */
+  async staleDefer(card: StaleCard, until: string) {
+    await apiPost(`/api/cards/${encodeURIComponent(card.id)}/defer`, { until });
+    this.drop(card);
+  }
+
+  /** «Cancel»: closed without the work, «no longer relevant». */
+  async staleCancel(card: StaleCard) {
+    await apiPatch(`/api/cards/${encodeURIComponent(card.id)}`, {
+      revision: card.revision,
+      changes: { status: "Cancelled" },
+      override_reason_code: "not_relevant",
+    });
+    this.drop(card);
   }
 
   async load() {
@@ -136,6 +183,8 @@ class Inbox {
     this.review = mine.review;
     this.incidents = mine.incidents ?? [];
     this.deploys = mine.deploys ?? [];
+    this.stale = mine.stale ?? [];
+    this.staleDays = mine.stale_days ?? 0;
     this.loaded = true;
   }
 }

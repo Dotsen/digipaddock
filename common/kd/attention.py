@@ -29,7 +29,7 @@ import os
 import re
 import secrets
 import tempfile
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from kd import attention_rules
 
@@ -71,7 +71,7 @@ _FIELDS = frozenset(
 _ACK_DEFAULTS = {"nextCheck": "", "action": "", "reason": ""}  # what a v1 event and a fresh one carry
 _ACTIVITY_RULES = ("in_progress_idle", "review_waiting")
 # Rules by age: one event per (rule, card) whatever its revision (C03).
-AGE_RULES = ("blocked", "in_progress_idle", "review_waiting", "inbox_waiting", "overdue")
+AGE_RULES = ("blocked", "in_progress_idle", "review_waiting", "inbox_waiting", "overdue", "inbox_agent")
 DEFAULT_CHECK = timedelta(minutes=30)  # an acknowledgement without its next check
 
 Key = Tuple[str, str, str]
@@ -97,10 +97,13 @@ def observe(
     report: "attention_rules.Report",
     now: datetime,
     make_id: Callable[[], str] = new_id,
+    escalate_after: Optional[Mapping[str, timedelta]] = None,
 ) -> List[str]:
-    """Apply one detector report; return IDs that became pending or escalated in this tick."""
+    """Apply one detector report; return IDs that became pending or escalated in this tick. ``escalate_after``
+    ({rule: term}, ``attention_rules.escalations``) raises an open event of such a rule to the owner once it has been
+    open that long since its first observation."""
     with _transaction(path) as state:
-        return _observe(state, report, _stamp(now), make_id)
+        return _observe(state, report, _stamp(now), make_id, escalate_after)
 
 
 def mark_dispatched(path: str, ids: Iterable[str], now: datetime) -> List[str]:
@@ -228,6 +231,7 @@ def recover(
     report: "attention_rules.Report",
     now: datetime,
     make_id: Callable[[], str] = new_id,
+    escalate_after: Optional[Mapping[str, timedelta]] = None,
 ) -> str:
     """Move a damaged state file aside and rebuild pending events from the current report.
 
@@ -240,7 +244,7 @@ def recover(
             os.replace(path, aside)
             _fsync_dir(path)
         state = _empty()
-        _observe(state, report, stamp, make_id)
+        _observe(state, report, stamp, make_id, escalate_after)
         _write(path, state)
     return aside
 
@@ -248,7 +252,7 @@ def recover(
 # --- the automaton --------------------------------------------------------------------------
 
 
-def _observe(state, report, stamp: str, make_id) -> List[str]:
+def _observe(state, report, stamp: str, make_id, escalate_after=None) -> List[str]:
     current: Dict[Key, Any] = {}
     for event in report.events:
         current[_match((event.rule, event.subject, event.revision))] = event
@@ -285,6 +289,9 @@ def _observe(state, report, stamp: str, make_id) -> List[str]:
             continue
         stored = state["events"][event_id]
         stored["revision"] = event.revision  # a rule by age keeps its event; it shows the current revision
+        term = (escalate_after or {}).get(event.rule)
+        if term is not None and stored["level"] != "escalate" and _parse(stored["created"]) + term <= _parse(stamp):
+            event = attention_rules.Event(event.rule, event.subject, event.revision, "owner", "escalate")
         if event.level == "escalate" and stored["level"] != "escalate":
             stored.update(
                 level="escalate", notify=event.notify, state="escalated", updated=stamp

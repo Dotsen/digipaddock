@@ -459,6 +459,8 @@ CONFIG = {
         "spec_mismatch": {"enabled": True},
         "brief_ready": {"enabled": True},
         "inbox_unassigned": {"enabled": True},
+        "inbox_agent": {"enabled": False, "escalateAfterHours": 8},  # off: the agent's Inbox card hears inbox_waiting
+        "owner_inbox_stale": {"enabled": True, "afterDays": 3, "hour": 10},
     },
 }
 NOW = datetime(2026, 11, 8, 12, 0, tzinfo=timezone.utc)

@@ -10,7 +10,7 @@ import pytest
 
 from kd import attention, watch
 from kd.attention_rules import Event, Report
-from kd.cabinet import client as cabinet_client
+from kd.cabinet import api, client as cabinet_client, decisions
 from kd.specializations import SPECS_ROOT
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # cabinet_env
@@ -273,6 +273,155 @@ def test_watch_escalation_is_a_notice(env):
     assert owner == [("warn", "notice.watch.owner", {"lines": "• KD-9 — в работе без движения"})]
     env.tick(NOW + timedelta(minutes=15))
     assert sum(n[1] == "notice.watch.owner" for n in env.sent) == 1
+
+
+# --- owner_inbox_stale (KD-9577) -------------------------------------------------------------
+
+
+def _reminders(env):
+    return [n for n in env.sent if n[1] == watch.OWNER_INBOX_NOTICE]
+
+
+def test_the_owners_still_inbox_is_reminded_once_a_day_from_its_hour(env):
+    env.coordinator()  # the card events go to the coordinator: env.sent holds only the reminder
+    env.cab.now = "2026-10-01T08:00:00Z"  # a week before the tick
+    env.card("KD-1", status="Inbox", assignee="@owner", title="<b>секрет</b>")
+    env.card("KD-2", status="Inbox", assignee="@dev")  # an agent's card is inbox_agent's
+    morning = datetime(2026, 10, 8, 6, 59, tzinfo=timezone.utc)  # 09:59 on the owner's clock (UTC+3)
+    rc, _ = env.tick(morning)
+    assert rc == 0 and _reminders(env) == []
+    rc, _ = env.tick(morning + timedelta(minutes=1))  # 10:00
+    assert rc == 0 and _reminders(env) == [
+        ("warn", "notice.watch.owner_inbox", {"count": 1, "days": 3, "cards": "KD-1"})
+    ]
+    assert "секрет" not in json.dumps(env.sent)  # card text never leaves
+    env.tick(NOW + timedelta(hours=10))  # the same day: once
+    assert len(_reminders(env)) == 1
+    env.tick(morning + timedelta(days=1, minutes=1))  # the next day at 10:00: again
+    assert len(_reminders(env)) == 2
+    assert json.loads((env.root / "watch-state.json").read_text())["ownerInbox"] == "2026-10-09"
+
+
+def test_a_day_without_still_cards_sends_nothing_and_a_failed_notice_is_retried(env):
+    env.coordinator()
+    env.card("KD-1", status="Inbox", assignee="@owner")  # an hour old
+    rc, _ = env.tick()
+    assert rc == 0 and _reminders(env) == []
+    env.tick(NOW + timedelta(days=3, hours=1))  # 3 days later the card is still: that day's reminder
+    assert [n[2]["cards"] for n in _reminders(env)] == ["KD-1"]
+    env.sent.clear()
+    env.notify_ok = False
+    rc, err = env.tick(NOW + timedelta(days=4))
+    assert rc == 1 and "notice.watch.owner_inbox" in err
+    env.notify_ok = True
+    env.tick(NOW + timedelta(days=4, minutes=1))  # the next tick of that day tries again
+    assert len(_reminders(env)) == 2
+
+
+def test_an_edited_or_put_off_card_leaves_the_reminder(env):
+    env.coordinator()
+    env.cab.now = "2026-10-01T08:00:00Z"
+    env.card("KD-1", status="Inbox", assignee="@owner")
+    env.card("KD-2", status="Inbox", assignee="@owner")
+    env.card("KD-3", status="Inbox", assignee="@owner")
+    env.cab.now = "2026-10-07T08:00:00Z"
+    env.card("KD-1", status="Inbox", assignee="@owner", title="Переписана")  # an edit moves it
+    env.cab.users.create("owner", "Владелец", roles=[("owner", "*")], actor="root")
+    api.dispatch(env.cab.ctx, api.Principal("user", -1, "owner"),
+                 {"op": "user.card.defer", "card": "KD-2", "until": "2026-10-20T09:00:00Z"})
+    # a comment is a message, not a movement: neither BOSS's nor anyone's resets the reminder
+    env.cab.store.edit_card("KD-3", None, {"comment": {"text": "[boss] ждёт владельца", "author": "agent:boss"}},
+                            actor="agent:boss")
+    env.tick()
+    assert [n[2]["cards"] for n in _reminders(env)] == ["KD-3"]
+
+
+def test_watch_passes_the_cards_last_edit():
+    raw = watch._raw_card({"id": "KD-1", "revision": 2, "status": "Inbox", "assignee": "@owner", "project": "",
+                           "created": "2026-10-01T08:00:00Z", "edited": "2026-10-02T08:00:00Z",
+                           "updated": "2026-10-03T08:00:00Z", "due": ""})
+    assert raw["edited"] == "2026-10-02T08:00:00Z" and "updated" not in raw
+    assert watch._ids([f"KD-{n}" for n in range(1, 4)]) == "KD-1, KD-2, KD-3"
+    many = watch._ids([f"KD-{n}" for n in range(1000, 1400)])
+    # cut with a bare "…": the total is the notice's {count}, in the owner's language
+    shown = many.split(", ")
+    assert len(many) <= watch.NOTICE_CHARS and shown[-1] == "…" and "и ещё" not in many
+    assert shown[:-1] == [f"KD-{n}" for n in range(1000, 1000 + len(shown) - 1)]
+
+
+# --- inbox_agent (KD-9568) -------------------------------------------------------------------
+
+
+def _owner_lines(env):
+    return [n[2]["lines"] for n in env.sent if n[1] == "notice.watch.owner"]
+
+
+def test_an_agents_inbox_card_goes_to_the_coordinator_first_and_to_the_owner_after_8_hours(env):
+    env.coordinator()
+    env.cab.now = "2026-09-01T08:00:00Z"  # a card that lay in Inbox long before the rule: its age does not count
+    env.card("KD-1", status="Inbox", assignee="@dev")
+    rc, _ = env.tick()
+    assert rc == 0 and env.woken == [("boss", watch.SIGNAL, "monitor")]
+    (event,) = env.events()
+    assert (event["rule"], event["subject"], event["level"]) == ("inbox_agent", "KD-1", "attention")
+    assert _owner_lines(env) == []  # first seen: the coordinator's, not yet the owner's
+    env.ack(event["id"], next_check=600)  # BOSS looked; the card is still unrouted
+    env.tick(NOW + timedelta(hours=8) - timedelta(minutes=1))
+    assert _owner_lines(env) == []
+    env.tick(NOW + timedelta(hours=8))
+    assert _owner_lines(env) == ["• KD-1 — в Inbox у агента без маршрута"]
+    (event,) = env.events()
+    assert (event["level"], event["notify"]) == ("escalate", "owner")
+    env.tick(NOW + timedelta(hours=9))
+    assert len(_owner_lines(env)) == 1  # once
+
+
+def test_an_agents_inbox_cards_owner_lines_go_in_one_notice(env):
+    env.coordinator()
+    env.card("KD-1", status="Inbox", assignee="@dev")
+    env.card("KD-2", status="Inbox", assignee="@sysadmin")
+    env.tick()
+    env.tick(NOW + timedelta(hours=8))
+    (lines,) = _owner_lines(env)
+    assert sorted(lines.split("\n")) == ["• KD-1 — в Inbox у агента без маршрута", "• KD-2 — в Inbox у агента без маршрута"]
+
+
+@pytest.mark.parametrize("kind,payload", [("promote", {"why": "ТЗ готово"}), ("delegate", {"why": "к @dev"}),
+                                          ("question", {"text": "Брать?"})])
+def test_an_owners_open_decision_routes_the_card_and_its_end_brings_it_back(env, kind, payload):
+    env.coordinator()
+    env.card("KD-1", status="Inbox", assignee="@dev")
+    env.tick()
+    assert [e["rule"] for e in env.events()] == ["inbox_agent"]
+    ledger = decisions.Decisions(env.cab.store)
+    opened = ledger.open(kind, card="KD-1", payload=payload, requested_by="agent:boss", now=env.cab.now)
+    listed = {c["id"]: c for c in env.client.call({"op": "card.list"})["cards"]}
+    assert listed["KD-1"]["awaiting_owner"] is True
+    env.tick(NOW + timedelta(minutes=15))
+    assert env.events() == []  # routed: it waits for the owner
+    ledger.reject(opened["id"], user="owner", text="нет", now=env.cab.now)
+    assert "awaiting_owner" not in {c["id"]: c for c in env.client.call({"op": "card.list"})["cards"]}["KD-1"]
+    env.tick(NOW + timedelta(minutes=30))
+    assert [(e["rule"], e["subject"]) for e in env.events()] == [("inbox_agent", "KD-1")]
+
+
+def test_an_expired_proposal_brings_the_card_back_under_the_rule(env):
+    env.coordinator()
+    env.card("KD-1", status="Inbox", assignee="@dev")
+    decisions.Decisions(env.cab.store).open("promote", card="KD-1", payload={"why": "ТЗ готово"},
+                                            requested_by="agent:boss", now=env.cab.now, expires="2026-10-08T08:30:00Z")
+    env.cab.now = "2026-10-08T08:10:00Z"
+    assert {c["id"]: c for c in env.client.call({"op": "card.list"})["cards"]}["KD-1"]["awaiting_owner"] is True
+    env.cab.now = "2026-10-08T08:45:00Z"  # its term passed, though nobody has swept it yet
+    env.tick()
+    assert [(e["rule"], e["subject"]) for e in env.events()] == [("inbox_agent", "KD-1")]
+
+
+def test_card_snapshot_says_a_card_waits_for_the_owner():
+    record = {"id": "KD-1", "revision": 2, "status": "Inbox", "assignee": "@dev", "project": "digipaddock",
+              "created": "2026-10-08T08:00:00Z", "due": "", "labels": [], "awaiting_owner": True}
+    assert watch.card_snapshot([record])["KD-1"]["awaiting_owner"] is True
+    assert "awaiting_owner" not in watch.card_snapshot([{**record, "awaiting_owner": False}])["KD-1"]
 
 
 # --- inputs ----------------------------------------------------------------------------------

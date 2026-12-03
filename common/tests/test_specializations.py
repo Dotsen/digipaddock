@@ -402,19 +402,29 @@ def test_entries_are_frozen_data(reg):
         reg.specs["docs"].default = True
 
 
-def test_task_brief_is_v8_and_tells_to_ask_with_a_form(reg):
+def test_task_brief_is_v9_and_tells_to_ask_with_a_form(reg):
     """Choices are asked as a form; a rework comes in the thread and the next handoff is the
-    next version; an L brief that splits is written as stages. The note a claim writes names v7 and the
-    hash of the v7 file."""
+    next version; an L brief that splits is written as stages. The note a claim writes names v9 and the
+    hash of the v9 file."""
     spec = reg.specs["task-brief"]
-    assert (spec.version, spec.file) == (8, "analyst/task-brief.v8.md")
+    assert (spec.version, spec.file) == (9, "analyst/task-brief.v9.md")
     assert "kd-work ask KD-<n> --form '" in spec.text and "next version" in spec.text  # the JSON as the argument
     assert "--stages '<JSON list>'" in spec.text and "aggregate" in spec.text and "stages" in spec.result
-    assert spec.text.startswith("# Specialization: task-brief (v8)")
-    assert sp.note(spec) == f"spec task-brief v8 sha256={hashlib.sha256((sp.SPECS_ROOT / spec.file).read_bytes()).hexdigest()}"
+    assert spec.text.startswith("# Specialization: task-brief (v9)")
+    assert sp.note(spec) == f"spec task-brief v9 sha256={hashlib.sha256((sp.SPECS_ROOT / spec.file).read_bytes()).hexdigest()}"
     for old in ("task-brief.v1.md", "task-brief.v2.md", "task-brief.v3.md", "task-brief.v4.md", "task-brief.v5.md",
-                "task-brief.v6.md", "task-brief.v7.md"):
+                "task-brief.v6.md", "task-brief.v7.md", "task-brief.v8.md"):
         assert not (sp.SPECS_ROOT / "analyst" / old).exists()
+
+
+def test_task_brief_hands_in_a_to_do_brief_in_place(reg):
+    """KD-9572: the brief is written and handed in on a To Do card with the same handoff — never back to Inbox,
+    never claimed; the implementer waits for the approval."""
+    line = reg.specs["task-brief"].text.split("- Inbox or To Do:", 1)[1].split("\n", 1)[0]
+    for phrase in ("the same `kd-task handoff", "never move the card back to Inbox", "never `kd-task claim` it",
+                   "is not woken and cannot claim the card until the version is approved",
+                   "`kd-task edit KD-<n> --spec task-brief`"):
+        assert phrase in line, phrase
 
 
 def test_task_brief_plans_stages_of_one_role_as_a_chain(reg):

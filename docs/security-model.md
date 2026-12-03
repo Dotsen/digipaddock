@@ -119,7 +119,7 @@ Each switch is one root action on the host and takes effect immediately. Agents 
 | `new_agent.sh --disable <agent>` | The agent's sessions and channels stop; its data stays; it leaves the session host first |
 | `session_host_setup.sh release <agent>` | The agent leaves the session host; its queued commands are cancelled, its running sessions stop, and it does not run until `enable` |
 | Remove the Telegram token file | No duplicate of critical alerts; the alerts stay in the cabinet and the system journal |
-| `systemctl disable --now digipaddock-alert-watch.timer` | No duplicate of a failed agent session, a denylist refusal on a server or a cabinet that does not answer; unit failures are still duplicated |
+| `systemctl disable --now digipaddock-alert-watch.timer` | No duplicate of a failed agent session, a denylist refusal on a server or a cabinet that does not answer, and no alarm of agents that do not work (`platform:agents:down`); unit failures are still duplicated |
 | `session_host_setup.sh disable` | No session starts; commands not yet started wait in the board |
 | Remove a provider's key file (`/etc/<product>/llm/<kind>.env`), or delete it in Settings → Models with an owner passkey signature | New sessions and worker jobs on that provider's models fail `no_key` with a notice; running processes keep the key until they end. Disabling a model in Settings → Models stops it the same way without touching the key |
 

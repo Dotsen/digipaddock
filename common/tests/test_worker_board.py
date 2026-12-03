@@ -127,6 +127,44 @@ def test_draft_fields_only_on_my_inbox_card():
         _edit({"add_label": ["spec:x"]}, status="Inbox", assignee="@dev")
 
 
+BRIEF_KEYS = [{"description": "ТЗ"}, {"ac": ["проверка"]}, {"remove_ac": ["1"]},
+              {"operations": [{"verb": "agent.reinstall"}]}, {"stages": [{"key": "a"}]}]  # checked by the cabinet
+
+
+@pytest.mark.parametrize("request_", BRIEF_KEYS)
+def test_the_analyst_writes_the_brief_of_its_to_do_card(request_):
+    # KD-9572: the cabinet says the brief is the analyst's to write (briefs.drafting); the plan checks the card too
+    c = card(status="To Do", assignee="@analyst", labels=["spec:task-brief"])
+    assert wb.plan("edit", request_, agent="analyst", card=c, drafting=True).changes
+
+
+@pytest.mark.parametrize("request_", BRIEF_KEYS)
+@pytest.mark.parametrize("agent, card_kw, drafting", [
+    ("analyst", {"status": "To Do", "assignee": "@analyst", "labels": ["spec:task-brief"]}, False),  # approved
+    ("analyst", {"status": "To Do", "assignee": "@analyst"}, True),  # no spec:task-brief
+    ("dev", {"status": "To Do", "assignee": "@dev", "labels": ["spec:task-brief"]}, True),  # not the analyst
+    ("analyst", {"status": "To Do", "assignee": "@dev", "labels": ["spec:task-brief"]}, True),  # someone else's
+    ("analyst", {"status": "In Progress", "assignee": "@analyst", "labels": ["spec:task-brief"]}, True),
+    ("analyst", {"status": "Blocked", "assignee": "@analyst", "labels": ["spec:task-brief"]}, True),
+])
+def test_a_brief_outside_the_analysts_open_to_do_draft_is_refused(request_, agent, card_kw, drafting):
+    with pytest.raises(wb.Refused, match="only on your draft in Inbox|not your card"):
+        wb.plan("edit", request_, agent=agent, card=card(**card_kw), drafting=drafting)
+
+
+def test_claim_of_a_brief_order_is_refused():
+    # KD-9572: a card with spec:task-brief is the analyst's brief to write and hand over, never to take into work
+    with pytest.raises(wb.Refused, match="never claimed"):
+        wb.plan("claim", {}, agent="analyst", card=card(assignee="@analyst", labels=["spec:task-brief"]))
+
+
+def test_claim_of_a_brief_that_waits_for_its_approval_is_refused():
+    c = card(assignee="@dev", labels=["spec:implementer", "brief-ready"])
+    with pytest.raises(wb.Refused, match="brief v2 waits for its approval"):
+        wb.plan("claim", {}, agent="dev", card=c, brief_waits=2)
+    assert wb.plan("claim", {}, agent="dev", card=c).changes["status"] == "In Progress"  # approved: as before
+
+
 def test_acceptance_indexes_become_numbers():
     _, edit = _edit({"check_ac": ["1", 2], "uncheck_ac": ["3"]}, status="In Progress", assignee="@dev")
     assert edit.changes == {"ac_check": [1, 2], "ac_uncheck": [3]}

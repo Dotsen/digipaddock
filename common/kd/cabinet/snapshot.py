@@ -310,7 +310,11 @@ def next_step(found: dict) -> dict:
     reading = found.get("code_council")
     if reading and state not in ("stale", "failed"):  # its pull request is with the council
         return _council_step("derived", reading, card, card["updated"])
-    if status == "Inbox" and state not in ("stale", "failed"):  # a dead session is a run's fact, not the brief's
+    # a brief written or handed in on a To Do card reads as in Inbox (KD-9567); a dead session is a run's fact
+    briefing = status == "Inbox" or (status == "To Do" and (
+        brief["state"] in BRIEF_WRITING + ("failed",)
+        or (brief["state"] in briefs.READY and brief["version"] and not brief["approved"])))
+    if briefing and state not in ("stale", "failed"):
         gathered = brief.get("council") or {}
         if brief["state"] in BRIEF_WRITING + ("in_council",) and gathered.get("state") == "needs_writer":
             return step("council_writer", briefs.ANALYST, card["updated"],

@@ -139,7 +139,7 @@ def parse(argv):
     prepare = ops.add_parser("prepare-create", allow_abbrev=False, add_help=False)
     prepare.add_argument("--intent", required=True)
     prepare.add_argument("--project", required=True)
-    op("request-brief")  # an Inbox card to @analyst with spec:task-brief; the reason is the addition it carries
+    op("request-brief")  # an Inbox or To Do card to @analyst with spec:task-brief; the reason is the addition it carries
     op("unblock")
     op("propose-promote")  # Inbox -> To Do happens only on the owner's page
     op("propose-delegate")  # the owner's grant to split a goal

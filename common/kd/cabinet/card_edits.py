@@ -40,6 +40,7 @@ def in_write(
             actor=actor,
             now=store._clock(),
             fields=changes,
+            moved=before.status != after.status,
         )
     if after.terminal and not before.terminal:
         ledger.close_with_card(

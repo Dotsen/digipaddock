@@ -22,6 +22,7 @@ REVIEW = "Review"
 COORDINATOR = "@boss"
 ANALYST = "@analyst"
 BRIEF_READY = "brief-ready"
+BRIEF_SPEC = "spec:task-brief"  # the analyst's order: the brief is written on the card, which is never claimed
 SIZE_PREFIX = "size:"  # the analyst's size of a brief: S starts by itself (kd.cabinet.autostart)
 OWNER = "@owner"
 TRANSITIONS = {
@@ -77,8 +78,12 @@ def plan(
     projects=frozenset(),
     targets=frozenset(),
     specs: Optional[Mapping[str, Collection[str]]] = None,
+    drafting: bool = False,
+    brief_waits: int = 0,
 ):
-    """The ``Edit`` or ``Create`` for one worker request, or ``Refused``."""
+    """The ``Edit`` or ``Create`` for one worker request, or ``Refused``. The cabinet says what the brief's versions
+    hold: ``drafting`` — the analyst writes the brief of its To Do card (``briefs.drafting``); ``brief_waits`` — the
+    version of a brief handed in on a To Do card that waits for its approval (``briefs.awaiting``)."""
     if op not in OPERATIONS:
         raise Refused("unknown operation")
     if not isinstance(request, Mapping):
@@ -89,10 +94,10 @@ def plan(
     if card is None:
         raise Refused("card snapshot is required")
     if op == "claim":
-        return _claim(request, card, me)
+        return _claim(request, card, me, brief_waits)
     if op == "handoff":
         return _handoff(request, card, me, targets, specs)
-    return _edit(request, card, me, specs)
+    return _edit(request, card, me, specs, drafting)
 
 
 def _allowed_spec(name, assignee: str, specs) -> str:
@@ -116,9 +121,14 @@ def claimable(card: Card, me: str) -> None:
         raise Refused(f"{card.id} is already assigned to {', '.join(card.assignees)}")
 
 
-def _claim(request: Mapping, card: Card, me: str) -> Edit:
+def _claim(request: Mapping, card: Card, me: str, brief_waits: int = 0) -> Edit:
     _keys(request, CLAIM_KEYS)
     claimable(card, me)
+    if BRIEF_SPEC in card.labels:
+        raise Refused(f"{card.id}: a brief is written on the card as it is, never claimed — write it with kd-task "
+                      "edit and hand it over with kd-task handoff")
+    if brief_waits:
+        raise Refused(f"{card.id}: brief v{brief_waits} waits for its approval — the approval wakes you")
     changes = {"status": IN_PROGRESS, "assignee": me}
     if request.get("note") is not None:
         # The executor's own line (kd.specializations.note): which text the work follows.
@@ -126,7 +136,7 @@ def _claim(request: Mapping, card: Card, me: str) -> Edit:
     return Edit(card.id, card.revision, changes)
 
 
-def _edit(request: Mapping, card: Card, me: str, specs=None) -> Edit:
+def _edit(request: Mapping, card: Card, me: str, specs=None, drafting: bool = False) -> Edit:
     _keys(request, EDIT_KEYS)
     agent = me[1:]
     changes = {}
@@ -146,8 +156,10 @@ def _edit(request: Mapping, card: Card, me: str, specs=None) -> Edit:
         if status not in TRANSITIONS.get(card.status, ()):
             raise Refused(f"{card.id}: {card.status} -> {status} is not allowed")
         changes["status"] = status
+    # the analyst's brief in To Do (KD-9567): its own card, spec:task-brief on it, the last version not approved
+    brief = drafting and card.status == TO_DO and me == ANALYST and BRIEF_SPEC in card.labels
     for key in sorted(DRAFT_KEYS & {k for k, v in request.items() if v}):
-        if card.status != INBOX and not (replanning and key == "stages"):
+        if card.status != INBOX and not brief and not (replanning and key == "stages"):
             raise Refused(f"{card.id}: --{key.replace('_', '-')} only on your draft in Inbox")
     notes = [signed(agent, _text(t)) for t in _list(request, "append_notes")]
     if notes:

@@ -46,6 +46,7 @@ PRIORITIES = ("high", "medium", "low")
 INBOX = "Inbox"
 BLOCKED = "Blocked"
 TO_DO = "To Do"
+BRIEF_READY = "brief-ready"  # the analyst's brief is handed in: a To Do card with it is promoted in place
 DONE = "Done"
 REASON_MAX = 500
 TITLE_MAX = 120
@@ -382,13 +383,18 @@ def _unblock(card: Card, revision: int, dependencies, reason: str) -> Edit:
 
 
 def _promote(card: Card, revision: int, routing: Routing, reason: str) -> Edit:
-    """``Inbox -> To Do`` for a card that is ready to be taken: routed, one known assignee."""
-    if card.status != INBOX:
+    """``Inbox -> To Do`` for a card that is ready to be taken: routed, one known assignee. A To Do card with
+    ``brief-ready`` stays where it is — the approval of the brief handed in there is the start (KD-9567); the
+    cabinet checks that its last version waits for it (``briefs.awaiting``)."""
+    briefed = card.status == TO_DO and BRIEF_READY in card.labels
+    if card.status != INBOX and not briefed:
         raise Refused("card is not in Inbox")
     if card.project not in routing.projects:
         raise Refused("card project is not in routes")
     if len(card.assignees) != 1 or card.assignees[0] not in routing.assignees:
         raise Refused("card needs exactly one known assignee")
+    if briefed:
+        return Edit(card.id, revision, _comment(TO_DO, reason))
     return Edit(card.id, revision, {"status": TO_DO, **_comment(TO_DO, reason)})
 
 

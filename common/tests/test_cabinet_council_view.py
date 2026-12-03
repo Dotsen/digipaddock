@@ -79,6 +79,14 @@ def test_the_round_line_counts_the_findings_left(env):
 
 
 # --- the next step -----------------------------------------------------------------------------------------------
+def test_a_to_do_brief_reads_its_council_as_an_inbox_one(env):
+    # KD-9572: the brief handed in on a To Do card — its council reads it, the taker waits
+    card = ce.draft(env, status="To Do")
+    ce.handin(env, card.id)
+    step = _next(env, card.id)
+    assert (step["what"], step["who"]) == ("council_running", "-")
+
+
 def test_next_step_council_running_and_writer(env):
     card_id, _ = _reading(env)
 

@@ -185,6 +185,28 @@ def state(store, record) -> dict:
     return out
 
 
+def awaiting(store, record) -> int:
+    """The version of a brief handed in on a To Do card that waits for its approval (KD-9567), else 0: the card has
+    ``brief-ready``, its last version is its text and nobody approved it. Until then its taker is not woken and
+    ``kd-task claim`` refuses it; a card with no versions (a legacy label) or an approved one starts as before."""
+    if record.status != "To Do" or BRIEF_READY not in record.labels:
+        return 0
+    last = latest(store, record.id)
+    if last is None or last["approved_by"] or last["scope_sha"] != scope_sha(scope(record)):
+        return 0
+    return int(last["version"])
+
+
+def drafting(store, record) -> bool:
+    """The analyst may write the brief of its To Do card (KD-9567): its sole holder, ``spec:task-brief`` on it and
+    no approved last version — an approved brief is not rewritten; the owner's «на доработку» (``flow._brief``)
+    takes ``brief-ready`` off, and only then the next version is written."""
+    if record.status != "To Do" or record.assignee != ANALYST or BRIEF_SPEC not in record.labels:
+        return False
+    last = latest(store, record.id)
+    return last is None or not last["approved_by"] or BRIEF_READY not in record.labels
+
+
 # --- the hooks of store.edit_card (one transaction with the card's write) ------------------------------
 def _added(changes: Mapping) -> bool:
     return BRIEF_READY in (changes.get("labels_add") or ()) or BRIEF_READY in (changes.get("labels") or ())

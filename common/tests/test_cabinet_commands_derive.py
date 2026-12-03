@@ -201,9 +201,19 @@ def test_a_ready_brief_wakes_the_coordinator_once(db):
 def test_a_brief_ready_label_already_there_wakes_nobody(db):
     card = _card(db, assignee="@dev", labels=["brief-ready"])
     _edit(db, card, {"title": "Work, again"}, actor="agent:analyst")
-    other = _card(db, assignee="@dev", status="To Do")
-    _edit(db, other, {"labels_add": ["brief-ready"]}, actor="agent:analyst")  # not in Inbox: not a brief to start
+    other = _card(db, assignee="@dev", status="In Progress")
+    _edit(db, other, {"labels_add": ["brief-ready"]}, actor="agent:analyst")  # in work: not a brief to start
     assert db.commands(card=card.id) == [] and [c["kind"] for c in db.commands(card=other.id)] == []
+
+
+def test_a_brief_handed_in_in_to_do_tells_the_coordinator(db):
+    # KD-9572: the analyst hands its brief in on a To Do card — the coordinator proposes its approval
+    card = _card(db, assignee="@analyst", status="To Do", labels=["spec:task-brief"])
+    ordered = {c["id"] for c in db.commands(card=card.id)}  # the analyst's own wake for the brief
+    _edit(db, card, {"assignee": "@dev", "labels_remove": ["spec:task-brief"], "labels_add": ["brief-ready"]},
+          actor="agent:analyst")
+    assert [(c["agent"], c["kind"]) for c in db.commands(card=card.id) if c["id"] not in ordered] == [
+        ("boss", "signal")]
 
 
 def test_a_brief_ordered_on_a_card_the_analyst_holds_wakes_it_once(db):

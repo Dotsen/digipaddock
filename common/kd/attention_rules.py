@@ -14,7 +14,7 @@ missing journal never looks like 24 idle hours.
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import re
-from typing import Any, Collection, Iterable, Mapping, Optional, Tuple
+from typing import Any, Collection, Dict, Iterable, Mapping, Optional, Tuple
 
 from kd import activity, ids
 from kd.specializations import LABEL_PREFIX
@@ -50,8 +50,15 @@ _RULE_FIELDS = {
     "spec_mismatch": {},
     "brief_ready": {},
     "inbox_unassigned": {},
+    "inbox_agent": {"escalateAfterHours": (1, 168)},
+    "owner_inbox_stale": {"afterDays": (1, 30), "hour": (0, 23)},
 }
 RULES = tuple(_RULE_FIELDS)
+# not a card event: one daily reminder of the owner's own still Inbox cards (``owner_inbox_stale``, KD-9577)
+OWNER_INBOX = "owner_inbox_stale"
+# raised to escalate by the automaton, counted from the event's first observation, not the card's age (KD-9568):
+# a card the detector meets for the first time goes to the coordinator before the owner
+FIRST_SEEN_ESCALATION = ("inbox_agent",)
 _TOP = frozenset(
     {
         "schemaVersion",
@@ -75,11 +82,15 @@ _CARD_FIELDS = frozenset(
 )
 # a card put off until a time (``deferred``, the cabinet's UTC stamp) keeps the idle and waiting rules
 # silent
-# till then; ``woken`` — when its last defer woke it, from which in_progress_idle counts. Either may be absent ('').
-_OPTIONAL_FIELDS = frozenset({"deferred", "woken"})
-# the brief's council has not ended (True; absent otherwise) — brief_ready stays silent until it has
-_FLAGS = frozenset({"in_council"})
-QUIET_DEFERRED = frozenset({"blocked", "in_progress_idle", "review_waiting", "inbox_waiting"})
+# till then; ``woken`` — when its last defer woke it, from which in_progress_idle counts; ``edited`` — an owner's
+# Inbox card's last edit beyond a comment, read only by owner_inbox_stale (a comment is no movement, and the card's
+# ``updated`` stays refused: a coordinator's comment would reset it). Any may be absent ('').
+_OPTIONAL_FIELDS = frozenset({"deferred", "woken", "edited"})
+# the brief's council has not ended (True; absent otherwise) — brief_ready stays silent until it has;
+# a To Do card's handed-in brief waits for its approval (True; absent otherwise) — brief_ready speaks of it too;
+# an owner's decision (promote, delegate, question) is open on the card (True; absent otherwise) — it is routed
+_FLAGS = frozenset({"in_council", "brief_waits", "awaiting_owner"})
+QUIET_DEFERRED = frozenset({"blocked", "in_progress_idle", "review_waiting", "inbox_waiting", "inbox_agent"})
 _CARD = ids.CARD
 _ASSIGNEE = re.compile(r"@[a-z][a-z0-9_-]{0,31}")
 _PROJECT = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -172,6 +183,45 @@ def load_config(data: Any) -> Config:
         frozenset(workers),
         rules,
     )
+
+
+def escalations(config: Config) -> Dict[str, timedelta]:
+    """{rule: term} of the enabled rules the automaton raises to escalate once their event has been open that long."""
+    return {
+        rule: timedelta(hours=config.rules[rule]["escalateAfterHours"])
+        for rule in FIRST_SEEN_ESCALATION
+        if config.rules[rule]["enabled"]
+    }
+
+
+def owner_inbox_stale(config: Config, cards: Mapping[str, Mapping[str, Any]], now: datetime) -> list:
+    """The owner's own Inbox cards nothing moved for ``afterDays`` — no edit and no end of a defer since — that are
+    not put off and wait for no decision of his, in card order; [] when the rule is off. An unreadable card is left
+    out (``evaluate`` reports it)."""
+    _aware(now, "now")
+    rule = config.rules[OWNER_INBOX]
+    if not rule["enabled"]:
+        return []
+    after = timedelta(days=rule["afterDays"])
+    out = []
+    for card_id in sorted(cards, key=_card_order):
+        card = _card(card_id, cards[card_id])
+        if card is None or card["status"] != "Inbox" or card["assignees"] != (OWNER,):
+            continue
+        if card["deferred"] or card["awaiting_owner"]:
+            continue
+        moved = [m for m in (_stamp(card["created"]), _stamp(card["edited"]), _stamp(card["woken"])) if m]
+        if moved and now - max(moved) >= after:
+            out.append(card_id)
+    return out
+
+
+def owner_inbox_day(config: Config, now: datetime) -> Optional[date]:
+    """The owner's local day once its reminder hour has come, or None (before the hour, or the rule off)."""
+    _aware(now, "now")
+    rule = config.rules[OWNER_INBOX]
+    local = now.astimezone(timezone.utc) + config.offset
+    return local.date() if rule["enabled"] and local.hour >= rule["hour"] else None
 
 
 def evaluate(
@@ -286,6 +336,8 @@ def _review_waiting(ctx, card_id, card):
 def _inbox_waiting(ctx, card_id, card):
     if card["status"] != "Inbox":
         return
+    if ctx.config.rules["inbox_agent"]["enabled"] and _agent_inbox(card):
+        return  # the coordinator routes it now (inbox_agent); the owner hears of it only past its escalation
     match = _CREATED.fullmatch(card["created"])
     created = _parse(match and f"{match.group(1)} {match.group(2)}", "%Y-%m-%d %H:%M")
     if created is None:
@@ -350,8 +402,10 @@ BRIEF_READY = "brief-ready"  # the analyst's label: the brief is written, propos
 
 
 def _brief_ready(ctx, card_id, card):
-    """An Inbox card whose brief is done, on one worker: the coordinator proposes the start (spec 5.8.7)."""
-    if card["status"] != "Inbox" or BRIEF_READY not in card["labels"] or card["in_council"]:
+    """An Inbox card whose brief is done, on one worker: the coordinator proposes the start (spec 5.8.7); a To Do
+    card whose handed-in brief waits for its approval (``brief_waits``, KD-9567) the same way."""
+    briefed = card["status"] == "Inbox" or (card["status"] == "To Do" and card["brief_waits"])
+    if not briefed or BRIEF_READY not in card["labels"] or card["in_council"]:
         return
     if len(card["assignees"]) != 1 or card["assignees"][0] in COORDINATORS:
         return
@@ -363,6 +417,28 @@ def _inbox_unassigned(ctx, card_id, card):
     cannot be started as written, to the analyst. ``inbox_waiting`` stays the owner's 24-hour reminder."""
     if card["status"] == "Inbox" and not card["assignees"]:
         ctx.emit("inbox_unassigned", card_id, card["revision"], "boss")
+
+
+ANALYST = "@analyst"
+TASK_BRIEF = LABEL_PREFIX + "task-brief"
+
+
+def _agent_inbox(card) -> bool:
+    """An Inbox card one agent holds and nobody has routed yet: not a brief the analyst writes, not a finished brief
+    (``brief_ready``'s), not a card that waits for the owner's decision. A put-off card is the evaluator's to skip."""
+    if card["status"] != "Inbox" or len(card["assignees"]) != 1 or card["assignees"][0] in COORDINATORS:
+        return False
+    if BRIEF_READY in card["labels"] or card["awaiting_owner"]:
+        return False
+    return not (card["assignees"][0] == ANALYST and TASK_BRIEF in card["labels"])
+
+
+def _inbox_agent(ctx, card_id, card):
+    """An agent's Inbox card (filed by the agent, by a service, by an old route): the coordinator routes it at once —
+    ``request-brief``, ``propose-promote`` or a close with its reason (KD-9568). The automaton raises it to the owner
+    after ``escalateAfterHours`` from its first observation (``escalations``)."""
+    if _agent_inbox(card):
+        ctx.emit("inbox_agent", card_id, card["revision"], "boss")
 
 
 _CARD_RULES = {
@@ -379,6 +455,7 @@ _CARD_RULES = {
     "spec_mismatch": _spec_mismatch,
     "brief_ready": _brief_ready,
     "inbox_unassigned": _inbox_unassigned,
+    "inbox_agent": _inbox_agent,
 }
 
 

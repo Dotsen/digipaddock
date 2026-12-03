@@ -399,9 +399,9 @@ BASE = "https://cabinet.example"
 class Cabinet:
     """The cabinet's socket as root sees it: its state, its journal; ``down`` — it does not answer."""
 
-    def __init__(self, events=(), cursor=None, down=False, incidents=()):
+    def __init__(self, events=(), cursor=None, down=False, incidents=(), turns=()):
         self.events, self.state, self.down, self.calls, self.notices = list(events), {}, down, [], []
-        self.incidents, self.pushed = list(incidents), []
+        self.incidents, self.pushed, self.turns = list(incidents), [], list(turns)
         if cursor is not None:
             self.state["alert-watch"] = cursor
 
@@ -418,6 +418,8 @@ class Cabinet:
         if op == "monitor.push":
             self.pushed.extend(request["items"])
             return {"results": [{"key": item["key"], "incident": 9, "new": True} for item in request["items"]]}
+        if op == "agents.turns":
+            return {"turns": [t for t in self.turns if request["since"] <= t["at"] < request["until"]]}
         if op == "state.get":
             return {"value": self.state.get(request["key"])}
         if op == "state.set":
@@ -702,3 +704,202 @@ def test_watch_units_run_as_root_every_minute_and_the_cabinet_installs_them():
     units = re.search(r'^CABINET_UNITS="(.*)"$', setup, re.M).group(1).split()
     enabled = re.search(r'^ENABLED="(.*)"$', setup, re.M).group(1).split()
     assert {"digipaddock-alert-watch.service", "digipaddock-alert-watch.timer"} <= set(units) and "digipaddock-alert-watch.timer" in enabled
+
+
+# --- agents that do not work (KD-9578) ------------------------------------------------------------------------------
+def turn(kd_alert, agent, at, error=""):
+    return {"agent": agent, "at": kd_alert.iso(at), "error": error}
+
+
+def refused(kd_alert, now, agents=("dev", "analyst"), error="bwrap"):
+    """Each agent's two error turns in the last minutes before ``now``."""
+    return [turn(kd_alert, agent, now - minutes * 60, error) for agent in agents for minutes in (12, 3)]
+
+
+def agents_incidents(cabinet):
+    return [i for i in cabinet.pushed if i.get("problem", {}).get("key") == "platform:agents:down"
+            or i.get("problem_key") == "platform:agents:down"]
+
+
+def test_two_agents_refused_by_the_sandbox_are_one_incident(kd_alert, tmp_path):
+    cabinet = Cabinet(cursor=4, turns=refused(kd_alert, NOW))
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet)
+    (item,) = agents_incidents(cabinet)
+    problem = item["problem"]
+    assert (item["kind"], problem["server"], problem["check"], problem["subject"], problem["level"]) == (
+        "open", "platform", "agents", "down", "crit")
+    assert problem["value"] == "@analyst — bwrap ×2; @dev — bwrap ×2"
+    assert problem["text"] == "🔴 stage · агенты не работают: @analyst — bwrap ×2; @dev — bwrap ×2"
+    assert sender.sent == []  # a new critical incident: its Telegram is the relay's, from the cabinet's journal
+    cabinet.incidents = [platform_row(9, "platform:agents:down")]
+    cabinet.turns += refused(kd_alert, NOW + 60, agents=("boss",))
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=NOW + 60)
+    assert len(agents_incidents(cabinet)) == 1 and sender.sent == []  # still one incident, no second word
+
+
+def test_an_alarm_the_cabinet_did_not_open_anew_goes_to_telegram_itself(kd_alert, tmp_path):
+    class Known(Cabinet):
+        def __call__(self, request):
+            answer = super().__call__(request)
+            if request["op"] == "monitor.push":
+                answer = {"results": [{"key": i["key"], "incident": 9, "new": False} for i in request["items"]]}
+            return answer
+
+    cabinet = Known(cursor=4, turns=refused(kd_alert, NOW))
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet)
+    assert sender.sent == [f"🔴 stage · агенты не работают: @analyst — bwrap ×2; @dev — bwrap ×2\n{BASE}/incidents"]
+
+
+@pytest.mark.parametrize("case", ["one_agent", "one_error_each", "clean_after", "too_old", "other_errors"])
+def test_no_alarm_without_two_agents_down(kd_alert, tmp_path, case):
+    turns = {
+        "one_agent": refused(kd_alert, NOW, agents=("dev",)) + [turn(kd_alert, "dev", NOW - 60, "exit 1")],
+        "one_error_each": [turn(kd_alert, "dev", NOW - 300, "exit 1"), turn(kd_alert, "analyst", NOW - 200, "bwrap")],
+        "clean_after": refused(kd_alert, NOW) + [turn(kd_alert, "analyst", NOW - 60)],
+        "too_old": refused(kd_alert, NOW - 20 * 60),
+        "other_errors": refused(kd_alert, NOW, agents=("dev",), error="spawn_failed")
+        + [turn(kd_alert, "analyst", NOW - 600, "no_key"), turn(kd_alert, "analyst", NOW - 500)],
+    }[case]
+    cabinet = Cabinet(cursor=4, turns=turns)
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet)
+    assert agents_incidents(cabinet) == [] and sender.sent == [] and "alert-agents" not in cabinet.state
+
+
+def test_the_alarm_repeats_once_an_hour_and_its_end_is_one_message(kd_alert, tmp_path):
+    cabinet = Cabinet(cursor=4, turns=refused(kd_alert, NOW))
+    watch(kd_alert, tmp_path, cabinet)
+    cabinet.incidents = [platform_row(9, "platform:agents:down")]
+    for now in range(int(NOW) + 60, int(NOW) + kd_alert.MIN_INTERVAL, 60):  # the watch runs every minute
+        cabinet.turns = refused(kd_alert, now)
+        _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=now)
+        assert sender.sent == []
+    later = NOW + kd_alert.MIN_INTERVAL
+    cabinet.turns = refused(kd_alert, later, agents=("dev", "analyst", "boss"), error="exit 1")
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=later)
+    assert sender.sent == ["🔴 stage · агенты всё ещё не работают: @analyst — exit 1 ×2; @boss — exit 1 ×2; "
+                           f"@dev — exit 1 ×2\n{BASE}/incidents/P-9"]
+    cabinet.pushed = []
+    cabinet.turns += [turn(kd_alert, agent, later + 30) for agent in ("dev", "analyst", "boss")]
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=later + 60)
+    assert sender.sent == [f"✅ stage · агенты снова работают\n{BASE}/incidents/P-9"]
+    assert cabinet.pushed == [{"key": "alert-watch:resolve:P-9", "kind": "resolve", "problem_key": "platform:agents:down",
+                               "opened_at": "1970-01-12T12:00:00Z", "at": kd_alert.iso(later + 60)}]
+    cabinet.incidents, cabinet.pushed = [], []
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=later + 120)
+    assert sender.sent == [] and cabinet.pushed == [] and cabinet.state["alert-agents"] is None
+
+
+def test_errors_that_only_aged_out_are_no_recovery_a_clean_turn_is(kd_alert, tmp_path):
+    """Agents that failed and were not run again are not working: the end needs each one's clean turn."""
+    cabinet = Cabinet(cursor=4, turns=refused(kd_alert, NOW))
+    watch(kd_alert, tmp_path, cabinet)
+    cabinet.incidents = [platform_row(9, "platform:agents:down")]
+    later = NOW + 40 * 60  # every error is out of the window, nobody ran again
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=later)
+    assert sender.sent == [] and cabinet.state["alert-agents"]["agents"] == ["analyst", "dev"]
+    cabinet.turns.append(turn(kd_alert, "dev", later + 30))
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=later + 60)
+    assert sender.sent == [] and cabinet.state["alert-agents"]["agents"] == ["analyst"]
+    cabinet.turns.append(turn(kd_alert, "analyst", later + 90))
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=later + 120)
+    assert sender.sent == [f"✅ stage · агенты снова работают\n{BASE}/incidents/P-9"]
+    assert cabinet.state["alert-agents"] is None
+
+
+def test_the_end_waits_for_the_incidents_to_be_read(kd_alert, tmp_path):
+    """A pass that could not list the platform's incidents does not end the alarm: it would leave P-n open."""
+    class Blind(Cabinet):
+        blind = False
+
+        def __call__(self, request):
+            if self.blind and request["op"] == "incident.list":
+                self.calls.append(request)
+                raise Unavailable()
+            return super().__call__(request)
+
+    cabinet = Blind(cursor=4, turns=refused(kd_alert, NOW))
+    watch(kd_alert, tmp_path, cabinet)
+    cabinet.incidents = [platform_row(9, "platform:agents:down")]
+    cabinet.turns += [turn(kd_alert, agent, NOW + 30) for agent in ("dev", "analyst")]
+    cabinet.blind = True
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=NOW + 60)
+    assert sender.sent == [] and cabinet.state["alert-agents"] is not None
+    assert [i["kind"] for i in agents_incidents(cabinet)] == ["open"]  # nothing closed blind
+    cabinet.blind = False
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=NOW + 120)
+    assert sender.sent == [f"✅ stage · агенты снова работают\n{BASE}/incidents/P-9"]
+    assert agents_incidents(cabinet)[-1]["kind"] == "resolve" and cabinet.state["alert-agents"] is None
+
+
+def test_the_state_is_written_after_the_word_so_a_failure_says_it_again(kd_alert, tmp_path):
+    class Broken(Cabinet):
+        def __call__(self, request):
+            if request["op"] == "monitor.push":
+                raise RuntimeError("a bug")
+            return super().__call__(request)
+
+    cabinet = Broken(cursor=4, turns=refused(kd_alert, NOW))
+    with pytest.raises(RuntimeError):
+        watch(kd_alert, tmp_path, cabinet)
+    assert "alert-agents" not in cabinet.state  # the next pass starts the alarm again
+
+
+def test_one_agent_left_down_keeps_the_alarm_on_and_silent(kd_alert, tmp_path):
+    cabinet = Cabinet(cursor=4, turns=refused(kd_alert, NOW))
+    watch(kd_alert, tmp_path, cabinet)
+    cabinet.turns += [turn(kd_alert, "analyst", NOW + 30)]
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=NOW + 60)
+    assert sender.sent == [] and cabinet.state["alert-agents"] is not None
+
+
+@pytest.mark.parametrize("row", [platform_row(9, "platform:agents:down", status="acknowledged"),
+                                 platform_row(9, "platform:agents:down", muted_until="1970-01-12T15:00:00Z")])
+def test_an_acknowledged_or_muted_alarm_does_not_repeat(kd_alert, tmp_path, row):
+    cabinet = Cabinet(cursor=4, turns=refused(kd_alert, NOW))
+    watch(kd_alert, tmp_path, cabinet)
+    cabinet.incidents = [row]
+    later = NOW + kd_alert.MIN_INTERVAL
+    cabinet.turns = refused(kd_alert, later)
+    _, sender, _ = watch(kd_alert, tmp_path, cabinet, now=later)
+    assert sender.sent == []
+
+
+def test_a_cabinet_without_the_turns_leaves_the_rest_of_the_watch(kd_alert, tmp_path):
+    class Older(Cabinet):
+        def __call__(self, request):
+            if request["op"] == "agents.turns":
+                raise type("ApiError", (Exception,), {"kind": "invalid"})("unknown operation")
+            return super().__call__(request)
+
+    cabinet = Older([failed(5)], cursor=4)
+    code, sender, err = watch(kd_alert, tmp_path, cabinet)
+    assert code == 0 and len(sender.sent) == 1 and "the agents' turns are not read (invalid" in err
+
+
+def test_a_dry_run_prints_the_moments_of_a_past_span_and_sends_nothing(kd_alert, monkeypatch):
+    start = 1_796_258_000  # 2026-12-03T00:33:20Z
+    turns = []
+    for at in range(start + 300, start + 7200, 300):  # every five minutes both fail, for two hours
+        turns += [turn(kd_alert, "dev", at, "bwrap"), turn(kd_alert, "analyst", at + 10, "exit 1")]
+    turns += [turn(kd_alert, agent, start + 7500) for agent in ("dev", "analyst")]
+    cabinet = Cabinet(turns=turns)
+    monkeypatch.setattr(kd_alert, "AGENTS_SPAN", 3600)  # a long span is read in parts
+    out = io.StringIO()
+    code = kd_alert.dry_run("2026-12-03T03:33+03:00", "2026-12-03T06:00+03:00", cabinet, out, "stage")
+    assert code == 0
+    assert out.getvalue().splitlines() == [
+        "2026-12-03T03:44+03:00 🔴 stage · агенты не работают: @analyst — exit 1 ×2; @dev — bwrap ×2",
+        "2026-12-03T04:44+03:00 🔴 stage · агенты всё ещё не работают: @analyst — exit 1 ×6; @dev — bwrap ×6",
+        "2026-12-03T05:39+03:00 ✅ stage · агенты снова работают",
+        "48 turns, 3 moments",
+    ]
+    # three reads of an hour from 30 minutes before the span: nothing opened, sent or recorded
+    assert {c["op"] for c in cabinet.calls} == {"agents.turns"} and len(cabinet.calls) == 3
+
+
+@pytest.mark.parametrize("argv", [["--agents-down"], ["--agents-down", "2026-12-03T03:31", "2026-12-03T12:10"],
+                                  ["--agents-down", "вчера", "сегодня"]])
+def test_a_dry_run_needs_two_moments_with_a_zone(kd_alert, monkeypatch, argv):
+    monkeypatch.setattr(kd_alert, "cabinet_caller", lambda: Cabinet())
+    err = io.StringIO()
+    assert kd_alert.main(argv, stderr=err) == 2 and "usage: kd-alert --agents-down" in err.getvalue()

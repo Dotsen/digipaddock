@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
-import type { CardCompact, Decision } from "../types";
-import { actMany, canSelect, groupByType, inbox, type InboxRow } from "./inbox.svelte";
+import type { CardAction, CardCompact, Decision } from "../types";
+import { actMany, canSelect, deferAfter, deferOn, groupByType, inbox, type InboxRow } from "./inbox.svelte";
 
 function decision(id: string, type: string, over: Partial<Decision> = {}): Decision {
   return {
@@ -101,6 +101,35 @@ describe("inbox", () => {
     expect(inbox.deploys.map((a) => a.cards)).toEqual([["KD-5"]]);
     await inbox.seen(inbox.deploys[0]);
     expect(inbox.deploys).toEqual([]);
+  });
+
+  it("takes the owner's still cards and each button moves one out of the block (KD-9577)", async () => {
+    const start = { id: "start", agent: "@dev", enabled: true, brief_version: null } as CardAction;
+    const brief = { id: "brief", agent: "@analyst", enabled: true, brief_version: null } as CardAction;
+    const still = (id: string, revision: number) => ({ id, revision, status: "Inbox", assignee: "@owner", actions: [start, brief] });
+    const calls: [string, string, unknown][] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/inbox")
+        return json({ decisions: [], questions: [], review: [], stale: [still("KD-1", 2), still("KD-2", 3), still("KD-3", 4), still("KD-4", 5)], stale_days: 3 });
+      if (url === "/api/decisions?state=open" || url === "/api/cards") return json([]);
+      calls.push([init?.method ?? "GET", url, JSON.parse(String(init?.body ?? "null"))]);
+      return json({ card: {} });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await inbox.load();
+    expect([inbox.stale.map((c) => c.id), inbox.staleDays]).toEqual([["KD-1", "KD-2", "KD-3", "KD-4"], 3]);
+    await inbox.staleAct(inbox.stale[0], start);
+    await inbox.staleAct(inbox.stale[0], brief);
+    await inbox.staleDefer(inbox.stale[0], deferAfter(3, Date.UTC(2026, 9, 8, 9, 0)));
+    await inbox.staleCancel(inbox.stale[0]);
+    expect(calls).toEqual([
+      ["POST", "/api/cards/KD-1/act", { action: "start", revision: 2 }],
+      ["POST", "/api/cards/KD-2/act", { action: "brief", revision: 3 }],
+      ["POST", "/api/cards/KD-3/defer", { until: "2026-10-11T09:00:00.000Z" }],
+      ["PATCH", "/api/cards/KD-4", { revision: 5, changes: { status: "Cancelled" }, override_reason_code: "not_relevant" }],
+    ]);
+    expect(inbox.stale).toEqual([]);
+    expect(deferOn("2026-10-20")).toBe("2026-10-20T10:00");
   });
 
   it("moves review cards one by one, each with its revision, and reports every card", async () => {

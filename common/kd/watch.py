@@ -23,7 +23,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from kd import activity_journal, agents, attention, attention_rules, board, clock, ids, specializations
 from kd.manifest import ManifestError
@@ -36,6 +36,7 @@ NOTICE_ITEMS = 30  # lines of one notice; the rest is counted
 NOTICE_CHARS = 1500  # the notice's ``lines`` parameter (the cabinet takes up to 2000 per value)
 PUBLISHED = ("id", "state", "level", "rule", "subject", "revision", "created")  # what attention-list shows
 RECOVERED = ("warn", "notice.watch.recovered", {})
+OWNER_INBOX_NOTICE = "notice.watch.owner_inbox"  # its push leads to the inbox (``notify._notice``)
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 RULE_TEXT = {
     "blocked": "заблокирована",
@@ -51,6 +52,7 @@ RULE_TEXT = {
     "spec_mismatch": "метка spec: не из реестра исполнителя",
     "brief_ready": "ТЗ готово: предложить старт",
     "inbox_unassigned": "в Inbox без исполнителя",
+    "inbox_agent": "в Inbox у агента без маршрута",
 }
 
 
@@ -125,22 +127,61 @@ def tick(
         rerouted=rerouted,
     )
     notes = []
+    escalate_after = attention_rules.escalations(config)
     try:
-        attention.observe(paths.attention, report, now)
+        attention.observe(paths.attention, report, now, escalate_after=escalate_after)
     except attention.CorruptState:
-        attention.recover(paths.attention, report, now)
+        attention.recover(paths.attention, report, now, escalate_after=escalate_after)
         notes.append(RECOVERED)
     attention.apply_acks(paths.attention, acks(), now)
     attention.recheck(paths.attention, now)  # C03: a due check whose condition holds goes back to BOSS now
     ok = dispatch(paths, wake, notify, notes, now, err)
+    reminded, sent = owner_inbox(config, cards, now, previous.get("ownerInbox"), notify, err)
+    ok = ok and sent
     if not publish([{k: e.get(k) for k in PUBLISHED} for e in attention.listing(paths.attention)]):
         print("kd-board watch: открытые события не переданы в кабинет — повтор на следующем тике", file=err)
         ok = False
-    _save_state(paths.state, {"schemaVersion": 1, "tick": clock.iso(now)})
+    state = {"schemaVersion": 1, "tick": clock.iso(now)}
+    if reminded:
+        state["ownerInbox"] = reminded
+    _save_state(paths.state, state)
     if deliver is not None and deliver() != 0:
         # The board events went out; a directive stays pending for the next tick.
         print("kd-board watch: поручения BOSS не доставлены — повтор на следующем тике", file=err)
     return 0 if ok and not degraded else 1
+
+
+def owner_inbox(config, cards, now: datetime, last_day, notify, err) -> Tuple[Optional[str], bool]:
+    """The owner's daily reminder of his own Inbox cards nothing moved for days (KD-9577): once a local day, at its
+    first tick from the rule's hour on, one notice that leads to the inbox, where each card has its actions; a day
+    without such cards sends nothing. → (the day the reminder is done for, False when its notice failed — the next
+    tick tries again)."""
+    day = attention_rules.owner_inbox_day(config, now)
+    if day is None or day.isoformat() == last_day:
+        return last_day, True
+    stale = attention_rules.owner_inbox_stale(config, cards, now)
+    if not stale:
+        return day.isoformat(), True
+    params = {
+        "count": len(stale),
+        "days": config.rules[attention_rules.OWNER_INBOX]["afterDays"],
+        "cards": _ids(stale),
+    }
+    if notify is not None and notify("warn", OWNER_INBOX_NOTICE, params):
+        return day.isoformat(), True
+    print(f"kd-board watch: уведомление не опубликовано в кабинете: {OWNER_INBOX_NOTICE}", file=err)
+    return last_day, False
+
+
+def _ids(card_ids: List[str]) -> str:
+    """"KD-1, KD-2" within NOTICE_CHARS; a longer list ends in "…" — the notice's own text, in the owner's language,
+    names the total (``count``)."""
+    out: List[str] = []
+    for card_id in card_ids:
+        if len(", ".join(out + [card_id])) > NOTICE_CHARS - len(", …"):
+            break
+        out.append(card_id)
+    return ", ".join(out + (["…"] if len(card_ids) > len(out) else []))
 
 
 def digest_signal(paths: Paths, wake, err=None) -> int:
@@ -226,8 +267,14 @@ def _raw_card(record: Mapping[str, Any]) -> dict:
         # put off until (UTC, '' — not put off) and when its last defer woke it ('' — never)
         "deferred": (record.get("defer") or {}).get("until", ""),
         "woken": record.get("woken") or "",
+        # an owner's Inbox card's last edit beyond a comment (owner_inbox_stale); said only of such a card
+        **({"edited": record["edited"]} if record.get("edited") else {}),
         # the brief's council has not ended — brief_ready waits for it; said only of such a card
         **({"in_council": True} if "brief" in (record.get("councils") or ()) else {}),
+        # a To Do card's handed-in brief waits for its approval — brief_ready speaks of it as of an Inbox one
+        **({"brief_waits": True} if record.get("brief_waits") else {}),
+        # an owner's decision (promote, delegate, question) is open on the card — inbox_agent counts it routed
+        **({"awaiting_owner": True} if record.get("awaiting_owner") else {}),
     }
 
 

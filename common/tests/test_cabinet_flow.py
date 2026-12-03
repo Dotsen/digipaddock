@@ -367,7 +367,7 @@ def test_rework_needs_a_comment_and_keeps_the_versions(env):
     assert _refused(env, card.id, "brief").kind == "invalid"
     out = _act(env, card.id, "brief", comment="Добавь график")
     after = out["card"]
-    assert (after["status"], after["assignee"], after["labels"]) == ("Inbox", "@analyst", ["spec:task-brief"])
+    assert (after["status"], after["assignee"], after["labels"]) == ("To Do", "@analyst", ["spec:task-brief"])
     assert env.store.messages(card.id)[-1]["body"] == "[owner] ТЗ v1: на доработку — Добавь график"
     [v1] = briefs.versions(env.store, card.id)
     assert v1["description"] == "Цель: отчёт."
@@ -378,7 +378,7 @@ def test_rework_needs_a_comment_and_keeps_the_versions(env):
 
 
 def test_a_failed_preparation_offers_retry_without_a_comment(env):
-    card = env.card(status="Inbox", assignee="@analyst", labels=["spec:task-brief"])
+    card = env.card(status="To Do", assignee="@analyst", labels=["spec:task-brief"])  # where a brief is written
     command = env.store.enqueue({"key": "t-fail", "agent": "analyst", "thread": card.thread, "card": card.id,
                                  "kind": "assigned", "text": f"[board] {card.id} assigned to you",
                                  "initiator": "user:owner"})

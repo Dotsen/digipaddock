@@ -46,9 +46,10 @@ def takers(ctx) -> frozenset:
 
 
 def target(ctx, record: store.CardRecord) -> str:
-    """Whom a start hands the card to: its assignee, or the project's route while the analyst holds it."""
+    """Whom a start hands the card to: its assignee, or the project's route while the analyst or the owner holds it
+    (the owner's own card goes to its project's agent, KD-9577; a route to the owner takes nobody)."""
     agent = record.assignee or _routes(ctx).get(record.project, "")
-    if agent == api.ANALYST:
+    if agent in (api.ANALYST, api.OWNER):
         agent = _routes(ctx).get(record.project, "")
     return agent
 
@@ -342,9 +343,10 @@ def _approve_stages(ctx, principal, record, revision, text, actor, item):
 
 
 def _brief(ctx, principal, record, revision, text, actor, item):
-    """The card goes to the analyst in Inbox with ``spec:task-brief`` and the analyst is told — one write
-    (R12): no hand-over without its command. A rework keeps the versions and says in the thread what to change;
-    a retry after a failure that has nothing to change only tells the analyst again."""
+    """The card goes to the analyst in To Do with ``spec:task-brief`` and the analyst is told — one write
+    (R12): no hand-over without its command. The brief is handed in there, and its approval starts the work
+    (KD-9567). A rework keeps the versions and says in the thread what to change; a retry after a failure that has
+    nothing to change only tells the analyst again."""
     labels = [  # a rework sizes the brief again: the old size goes with brief-ready
         v for v in record.labels
         if not v.startswith((worker_board.SPEC_PREFIX, briefs.SIZE)) and v != api.BRIEF_READY
@@ -354,8 +356,8 @@ def _brief(ctx, principal, record, revision, text, actor, item):
         changes["assignee"] = api.ANALYST
     if set(labels) != set(record.labels):
         changes["labels"] = labels
-    if record.status != "Inbox":
-        changes["status"] = "Inbox"
+    if record.status != "To Do":
+        changes["status"] = "To Do"
     if item["label"] == "action.brief_rework":
         last = briefs.latest(ctx.store, record.id)
         named = f"ТЗ v{last['version']}" if last else "ТЗ"

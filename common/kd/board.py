@@ -62,7 +62,8 @@ ADMIN_APPROVALS = ("admin_plan", "admin_critical")
 ACTION_ID = re.compile(r"[0-9a-f]{16}")
 SHA40 = re.compile(r"[0-9a-f]{40}")
 BRIEF_READY = "brief-ready"
-BRIEF_SPEC = "spec:task-brief"  # the analyst's order: its brief is written in Inbox
+BRIEF_SPEC = "spec:task-brief"  # the analyst's order: its brief is written in Inbox or To Do
+BRIEFED = ("Inbox", "To Do")  # where a brief is written and handed in (KD-9567)
 BACK_TO_WORK = ("Review", "Blocked")
 DECISION_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -224,7 +225,7 @@ def _brief_ordered(before: dict, after: dict, by: str) -> bool:
     that already holds the card — say, a finding the analyst filed on itself — is its hand-over all the same. Its
     holder's own label is no cue: it is at work already."""
     names = _names(after.get("assignee"))
-    return (after.get("status") == "Inbox" and bool(names) and by != "agent:" + names[0]
+    return (after.get("status") in BRIEFED and bool(names) and by != "agent:" + names[0]
             and BRIEF_SPEC in (after.get("labels") or []) and BRIEF_SPEC not in (before.get("labels") or []))
 
 
@@ -235,9 +236,9 @@ def _changed(e: dict, p: dict, by: str) -> list:
     before, after = p.get("before") or {}, p.get("after") or {}
     out = []
     if (BRIEF_READY in (after.get("labels") or []) and BRIEF_READY not in (before.get("labels") or [])
-            and after.get("status") == "Inbox"):
+            and after.get("status") in BRIEFED):
         # the analyst's brief is ready: the coordinator checks it and proposes the start at once
-        out.append(_change("brief", e, by, [COORDINATOR], title=p.get("title", ""), status="Inbox",
+        out.append(_change("brief", e, by, [COORDINATOR], title=p.get("title", ""), status=after["status"],
                            old_status=before.get("status")))
     if before.get("status") == after.get("status") and before.get("assignee") == after.get("assignee"):
         if not _brief_ordered(before, after, by):

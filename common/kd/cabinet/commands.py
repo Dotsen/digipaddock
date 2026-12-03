@@ -20,7 +20,8 @@ CARD_GONE, CARD_DONE, REASSIGNED, NOT_HOSTED = "card_gone", "card_done", "reassi
 SCOPE_CHANGED, STATUS_CHANGED, ITERATION_CHANGED = "scope_changed", "status_changed", "iteration_changed"
 GRANT_REVOKED, GRANT_EXPIRED = "grant_revoked", "grant_expired"
 ASSIST_MOVED = "assist_moved"  # a helper's wake whose help went to another role or ended
-BRIEF_LEFT_INBOX = "brief_left_inbox"  # «propose the start» of a card already out of Inbox (an S brief)
+BRIEF_LEFT_INBOX = "brief_left_inbox"  # «propose the start» of a brief already started (an S brief)
+BRIEF_WAITS = "brief_waits"  # «to work» on a To Do card whose handed-in brief waits for its approval
 IN_COUNCIL = "in_council"  # «propose the start» of a brief its council still reads
 COUNCIL_MOVED = "council_moved"  # the writer's wake of a round its council no longer waits for it in
 _WORKING = ("To Do", "In Progress", "Blocked")
@@ -132,8 +133,10 @@ def stale_reason(store, command: Mapping, hosted: Callable[[str], bool],
         return REASSIGNED  # an agent's own signal holds only on a card it holds (KD-9479)
     if self_signal(command) and card.terminal:
         return CARD_DONE
+    if command["kind"] == "assigned" and briefs.awaiting(store, card):
+        return BRIEF_WAITS  # its approval wakes the taker (KD-9567)
     if _brief_wake(command):
-        if card.status != "Inbox":
+        if card.status != "Inbox" and not briefs.awaiting(store, card):
             return BRIEF_LEFT_INBOX
         from kd.cabinet import councils  # at call time: it loads the API, which loads this module
 

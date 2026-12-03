@@ -607,7 +607,7 @@ def _tell_boss(ctx, found: Mapping) -> None:
     s = ctx.store
     record = s.card(found["card"])
     if (
-        record.status != "Inbox"
+        (record.status != "Inbox" and not briefs.awaiting(s, record))  # a To Do brief waits the same (KD-9572)
         or briefs.BRIEF_READY not in record.labels
         or record.assignee == "@" + BOSS
         or not ctx.host_config().hosted(BOSS)

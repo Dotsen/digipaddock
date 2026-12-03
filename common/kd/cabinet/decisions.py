@@ -52,6 +52,7 @@ TTL_SECONDS = {
     "promote": 72 * 3600,
     "question": 0,
 }  # 0 or missing: does not expire
+AWAITING = ("promote", "delegate", "question")  # an open one: the card waits for the owner
 STATES = ("open", "approved", "rejected", "expired", "revoked")
 TEXT_MAX = 4000
 SIGNATURE_MAX = 16 * 1024
@@ -154,6 +155,19 @@ class Decisions:
         if projects is None or "*" in projects:
             return found
         return [d for d in found if d["project"] in projects]
+
+    def awaiting_cards(self, now: str) -> set:
+        """Cards with an owner's decision open on them — a proposed start, a delegation, a question — whose term has
+        not passed: such a card is routed and waits for him (the watch's inbox_agent, KD-9568)."""
+        marks = ",".join("?" * len(AWAITING))
+        return {
+            r[0]
+            for r in self._conn.execute(
+                f"SELECT DISTINCT card FROM decisions WHERE state='open' AND type IN ({marks}) "
+                "AND card != '' AND (expires = '' OR expires > ?)",
+                (*AWAITING, now),
+            )
+        }
 
     def asked_since(self, requested_by: str, since: str) -> int:
         """How many questions ``requested_by`` opened at or after ``since``, on any card and in any state now."""
@@ -570,13 +584,14 @@ class Decisions:
             reply=reply,
         )
 
-    def close_promotes(self, card, *, status, actor, now, fields=()) -> List[dict]:
+    def close_promotes(self, card, *, status, actor, now, fields=(), moved=True) -> List[dict]:
         """Close the card's open BOSS promotes after any edit of it: its approval binds the card's revision, so it
         can never be given. Out of Inbox by any road — a start from the card, a status a person set, an
-        agent's or root's edit — nothing is left to promote; in Inbox (``fields`` changed) BOSS proposes it
-        again. Revoked by whoever changed the card; ``reply`` tells BOSS why."""
+        agent's or root's edit — nothing is left to promote; in Inbox, or a To Do card that stays there with its
+        brief (``moved`` False, KD-9567), BOSS proposes it again (``fields`` changed). Revoked by whoever changed
+        the card; ``reply`` tells BOSS why."""
         who = view.who(actor)
-        if status != "Inbox":
+        if status != "Inbox" and moved:
             key, reply = "sys.decision.withdrawn", f"the card left Inbox: {status} by {who}"
         else:
             changed = ", ".join(sorted({re.sub(r"_(add|remove)$", "", f) for f in fields}))

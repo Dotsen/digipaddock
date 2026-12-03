@@ -80,7 +80,7 @@ def test_an_open_card_of_the_same_title_is_returned_whatever_the_intent(env):
     assert found["card"]["id"] == open_.id and found["existing"]
 
 
-def test_request_brief_drops_a_ready_brief_and_another_spec_and_refuses_outside_inbox(env):
+def test_request_brief_drops_a_ready_brief_and_another_spec_and_refuses_in_work(env):
     card = env.card(status="Inbox", assignee="@dev", labels=["brief-ready", "spec:implementer"])
     request = {"op": "boss.request-brief", "agent": "boss", "task": card.id, "comment": "переписать: офлайн"}
     after = env.call("digi", {**request, "revision": card.revision})["card"]
@@ -88,10 +88,32 @@ def test_request_brief_drops_a_ready_brief_and_another_spec_and_refuses_outside_
     with pytest.raises(api.ApiError) as exc:
         env.call("digi", {**request, "revision": card.revision})
     assert exc.value.kind == "conflict"
-    started = env.card(status="To Do", assignee="@dev")
+    started = env.card(status="In Progress", assignee="@dev")
     with pytest.raises(api.ApiError) as exc:
         env.call("digi", {**request, "task": started.id, "revision": started.revision})
     assert exc.value.kind == "refused"
+
+
+def test_request_brief_in_to_do_keeps_the_status(env):
+    # KD-9572: a brief is prepared on a To Do card too, and handed in there
+    queued = env.card(status="To Do", assignee="@dev", labels=["spec:implementer"])
+    request = {"op": "boss.request-brief", "agent": "boss", "task": queued.id, "revision": queued.revision,
+               "comment": "Написать ТЗ"}
+    after = env.call("digi", request)["card"]
+    assert (after["status"], after["assignee"], after["labels"]) == ("To Do", "@analyst", ["spec:task-brief"])
+
+
+def test_request_brief_refuses_an_approved_brief_in_to_do(env):
+    from kd.cabinet import briefs
+
+    card = env.card(status="To Do", assignee="@dev", labels=["brief-ready"], description="ТЗ")
+    briefs.add_version(env.store, card, origin="agent", author="agent:analyst")
+    briefs.approve(env.store, card, by="user:owner")
+    request = {"op": "boss.request-brief", "agent": "boss", "task": card.id, "revision": card.revision,
+               "comment": "Переписать"}
+    with pytest.raises(api.ApiError) as exc:
+        env.call("digi", request)
+    assert exc.value.kind == "refused" and "approved" in str(exc.value)
 
 
 def test_request_brief_on_a_card_the_analyst_filed_on_itself_wakes_it(env):

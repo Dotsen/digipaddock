@@ -30,7 +30,7 @@ def test_owner_creates_lists_edits_and_comments(w):
     r = w.client.post(
         "/api/cards",
         headers=w.headers(),
-        json={"title": "Кеш nginx", "project": "digipaddock"},
+        json={"title": "Кеш nginx", "project": "digipaddock", "assignee": "@dev"},
     )
     assert r.status_code == 201
     card = r.json()
@@ -256,7 +256,7 @@ def test_the_big_buttons_start_a_card_and_ask_for_a_brief(w):
     r = w.client.post(
         f"/api/cards/{card.id}/brief", headers=w.headers(), json={"revision": r.json()["revision"]}
     )
-    assert r.status_code == 200 and r.json()["assignee"] == "@analyst" and r.json()["status"] == "Inbox"
+    assert r.status_code == 200 and r.json()["assignee"] == "@analyst" and r.json()["status"] == "To Do"
     kinds = [e["kind"] for e in w.client.get(f"/api/cards/{card.id}/events").json()]
     assert kinds.count("card.wake") == 1
     anna, headers = _anna(w)

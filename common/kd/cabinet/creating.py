@@ -11,8 +11,9 @@ this project; it was not spent (a repeat returns the card it made); no other tok
 new look — a note or a heartbeat does not count); an open card of the same title is returned instead of a second one.
 The token proves the look happened, not that its answer is right: the meaning is BOSS's to judge.
 
-``boss.request-brief {agent, task, revision, comment}`` — an Inbox card goes to ``@analyst`` with ``spec:task-brief``
-(the card stays in Inbox; the board's own rule wakes the analyst). When the analyst already holds it, nothing is
+``boss.request-brief {agent, task, revision, comment}`` — an Inbox or To Do card goes to ``@analyst`` with
+``spec:task-brief`` (the card keeps its status — a To Do brief is handed in there, KD-9567; the board's own rule
+wakes the analyst). When the analyst already holds it, nothing is
 restarted: the comment reaches the analyst as an addition, with one wake. The hand-over closes BOSS's open start
 proposal of the card (``withdrawn``): its approval bound the revision before it.
 """
@@ -149,8 +150,12 @@ def _request_brief(ctx, principal, request) -> dict:
     if isinstance(revision, bool) or not isinstance(revision, int):
         raise api.ApiError("invalid", "revision is the one you read")
     comment = api._text(request.get("comment"), "comment", limit=COMMENT_MAX).strip()
-    if record.status != "Inbox":
-        raise api.ApiError("refused", f"{record.id} is {record.status}: a brief is prepared in Inbox only")
+    if record.status not in ("Inbox", "To Do"):
+        raise api.ApiError("refused", f"{record.id} is {record.status}: a brief is prepared in Inbox or To Do only")
+    last = briefs.latest(ctx.store, record.id)
+    if record.status == "To Do" and last is not None and last["approved_by"]:
+        # an approved brief is not rewritten in To Do: the owner sends it back for rework
+        raise api.ApiError("refused", f"{record.id}: brief v{last['version']} is approved — its rework is the owner's")
     if record.revision != revision:
         raise api.ApiError("conflict", f"{record.id}: revision {revision} is not current ({record.revision}); re-read it")
     from kd import board  # at call time: kd.board loads the cabinet's client, which loads api (commands.derive)

@@ -164,8 +164,8 @@
     },
     "task-brief": {
       "type": "analyst",
-      "version": 8,
-      "file": "analyst/task-brief.v8.md",
+      "version": 9,
+      "file": "analyst/task-brief.v9.md",
       "default": true,
       "skills": [],
       "result": ["description", "acceptance_criteria", "modules", "risks", "size", "next", "stages"],

@@ -177,6 +177,9 @@ resume_args=()
 # by its absolute path, only when root alone may change it (KD-9474: no fallback to any other claude)
 [[ -f /opt/digipaddock-claude/claude ]] \
   || { echo "agent-launch: no Claude Code at /opt/digipaddock-claude/claude — root installs it: claude_setup.sh install" >&2; exit 1; }
-exec /usr/bin/python3 -I /opt/digipaddock/common/kd/secret_fd.py /opt/digipaddock-claude/claude --settings "${plan[3]}" --add-dir "$dir" "${model_args[@]}" "${effort_args[@]}" \
+# KD-9579: kd.session_tmp gives the session its own TMPDIR, removed when it ends: Claude Code keeps the --settings
+# JSON in a file of its temp folder named by the settings' hash, which one agent's sessions would otherwise share
+exec /usr/bin/python3 -I /opt/digipaddock/common/kd/session_tmp.py /tmp /usr/bin/python3 -I /opt/digipaddock/common/kd/secret_fd.py /opt/digipaddock-claude/claude --settings "${plan[3]}" \
+  --add-dir "$dir" "${model_args[@]}" "${effort_args[@]}" \
   -p --input-format stream-json --output-format stream-json --verbose \
   --append-system-prompt "$SESSION_NOTE" "${resume_args[@]}"

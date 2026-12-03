@@ -154,6 +154,16 @@ def test_critical_notice_pushes_now_even_in_quiet_hours(env):
     assert row["body"] == i18n.t("ru", "notice.alert.unit", **params)
 
 
+def test_the_owners_inbox_reminder_leads_to_the_inbox(env):
+    """KD-9577: the daily reminder of his still Inbox cards opens the inbox, where each card has its actions."""
+    n = notify.Notifier(env.store, env.users, None)
+    params = {"count": 2, "days": 3, "cards": "KD-1, KD-2"}
+    env.call("root", _notice(key="notice.watch.owner_inbox", params=params))
+    (row,) = [env.store.notification(i) for i in n.on_event(_last_notice(env))]
+    assert row["url"] == "/inbox" and row["body"] == i18n.t("ru", "notice.watch.owner_inbox", **params)
+    assert "KD-1, KD-2" in row["body"] and "«Входящих»" in row["body"]
+
+
 def test_a_batched_platform_notice_is_no_line_of_the_monitors_batch(env):
     """The monitor's batch is of incidents P-n; an alert set to "every 30 minutes" joins the plain one."""
     n = notify.Notifier(env.store, env.users, None)

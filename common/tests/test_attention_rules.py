@@ -103,6 +103,16 @@ def test_brief_ready_is_silent_in_council():
     assert [d.kind for d in ar.evaluate(CFG, cards, ROUTES, None, NOW).diagnostics] == ["invalid_card"]
 
 
+def test_brief_ready_for_a_to_do_card_whose_brief_waits():
+    # KD-9572: a brief handed in on a To Do card waits for its approval — the coordinator proposes it
+    waiting = card("To Do", assignees=["@dev"], labels=["brief-ready", "spec:implementer"])
+    waiting["brief_waits"] = True
+    cards = {"KD-1": waiting, "KD-2": card("To Do", assignees=["@dev"], labels=["brief-ready"])}  # approved
+    report = ar.evaluate(CFG, cards, ROUTES, None, NOW)
+    assert [e.subject for e in report.events if e.rule == "brief_ready"] == ["KD-1"]
+    assert not report.diagnostics
+
+
 def test_labels_must_be_a_list_of_strings():
     bad = card("To Do")
     bad["labels"] = "spec:reviewer"
@@ -154,6 +164,10 @@ def test_shipped_watch_json_covers_every_rule_and_trusts_the_kd_work_producers()
     assert cfg.trusted_workers == frozenset({"@dev", "@sysadmin", "@analyst"})  # the analyst reports with kd-work too
     assert cfg.rules["in_progress_idle"]["afterHours"] == 24
     assert cfg.rules["in_progress_idle"]["escalateAfterHours"] == 12
+    # KD-9568: an agent's Inbox card goes to the coordinator at once, to the owner after a working day
+    assert cfg.rules["inbox_agent"] == {"enabled": True, "escalateAfterHours": 8}
+    assert ar.load_config(_broken(("rules", "inbox_agent", "escalateAfterHours"), 168)).rules["inbox_agent"][
+        "escalateAfterHours"] == 168
 
 
 def test_rules_have_no_panel_rules():
@@ -192,6 +206,18 @@ def _broken(path, value):
         (("rules", "route_mismatch", "statuses"), ["Done"]),
         (("rules", "route_mismatch", "statuses"), ["Inbox"]),
         (("rules", "route_mismatch", "statuses"), []),
+        (("rules", "inbox_agent"), KeyError),
+        (("rules", "inbox_agent", "escalateAfterHours"), KeyError),
+        (("rules", "inbox_agent", "escalateAfterHours"), 0),
+        (("rules", "inbox_agent", "escalateAfterHours"), 169),
+        (("rules", "inbox_agent", "escalateAfterHours"), "8"),
+        (("rules", "inbox_agent", "afterHours"), 8),
+        (("rules", "owner_inbox_stale"), KeyError),
+        (("rules", "owner_inbox_stale", "afterDays"), 0),
+        (("rules", "owner_inbox_stale", "afterDays"), 31),
+        (("rules", "owner_inbox_stale", "hour"), 24),
+        (("rules", "owner_inbox_stale", "hour"), "10"),
+        (("rules", "owner_inbox_stale", "afterHours"), 72),
         (("maintenance",), [{"start": "04:30", "minutes": 20}]),
         (("trustedWorkers",), ["@boss"]),
         (("trustedWorkers",), ["dev"]),
@@ -391,9 +417,120 @@ def test_review_waiting_counts_from_review_submission_only():
     ],
 )
 def test_inbox_waiting_24h_from_created_date(created, expected, diag):
-    report = run({"KD-1": card("Inbox", assignees=["@dev"], created=created)})  # held: the owner's rule alone
+    report = run({"KD-1": card("Inbox", assignees=["@owner"], created=created)})  # the owner's own: his rule alone
     assert [e.subject for e in report.events] == expected
     assert diags(report) == diag
+
+
+# --- inbox_agent (KD-9568) ------------------------------------------------------------------
+
+
+def _with(raw, **flags):
+    return {**raw, **flags}
+
+
+def test_an_agents_inbox_card_wakes_the_coordinator_on_the_first_pass():
+    cards = {
+        "KD-1": card("Inbox", assignees=["@dev"]),  # the case: filed by the agent, nobody routed it
+        "KD-2": card("Inbox", assignees=["@owner"]),
+        "KD-3": card("Inbox", assignees=["@boss"]),
+        "KD-4": card("Inbox", assignees=()),
+        "KD-5": card("Inbox", assignees=["@dev"], labels=["brief-ready"]),  # brief_ready's case
+        "KD-6": card("Inbox", assignees=["@analyst"], labels=["spec:task-brief"]),  # the brief is being written
+        "KD-7": _with(card("Inbox", assignees=["@dev"]), awaiting_owner=True),  # routed: waits for the owner
+        "KD-8": _with(card("Inbox", assignees=["@dev"]), deferred="2026-10-08T09:00:00Z"),  # put off
+        "KD-9": card("To Do", assignees=["@dev"]),
+        "KD-10": card("Inbox", assignees=["@analyst"]),  # the analyst's own card, no brief ordered: routed too
+        "KD-11": card("Inbox", assignees=["@sysadmin"], labels=["spec:task-brief"]),  # not the analyst's brief
+    }
+    report = run(cards, None)
+    assert keys(report, "inbox_agent") == [
+        ("inbox_agent", "KD-1", "boss", "attention"),
+        ("inbox_agent", "KD-10", "boss", "attention"),
+        ("inbox_agent", "KD-11", "boss", "attention"),
+    ]
+    assert not diags(report)
+
+
+def test_inbox_agent_ignores_the_card_age_and_is_off_when_disabled():
+    old = card("Inbox", assignees=["@dev"], created="2026-09-01T10:00:00Z")
+    assert keys(run({"KD-1": old}), "inbox_agent") == [("inbox_agent", "KD-1", "boss", "attention")]
+    data = copy.deepcopy(SHIPPED)
+    data["rules"]["inbox_agent"]["enabled"] = False
+    off = ar.load_config(data)
+    assert keys(run({"KD-1": old}, cfg=off), "inbox_agent") == []
+    assert ar.escalations(off) == {}
+    assert ar.escalations(CFG) == {"inbox_agent": timedelta(hours=8)}
+
+
+# --- owner_inbox_stale (KD-9577) ------------------------------------------------------------
+
+
+def test_owner_inbox_stale_picks_only_the_owners_still_cards():
+    # NOW is 07.10 12:00Z; the threshold is 3 days: 04.10 12:00Z
+    old, fresh = "2026-10-01T10:00:00Z", "2026-10-05T10:00:00Z"
+    cards = {
+        "KD-1": _with(card("Inbox", assignees=["@owner"], created=old), edited=old),  # the case
+        "KD-2": _with(card("Inbox", assignees=["@owner"], created=old), edited=fresh),  # edited since
+        "KD-3": _with(card("Inbox", assignees=["@owner"], created=old), edited=old, woken=fresh),  # its defer ended
+        "KD-4": _with(card("Inbox", assignees=["@owner"], created=old), deferred="2026-10-09T09:00:00Z"),  # put off
+        "KD-5": _with(card("Inbox", assignees=["@owner"], created=old), awaiting_owner=True),  # a decision is open
+        "KD-6": _with(card("Inbox", assignees=["@dev"], created=old), edited=old),  # an agent's: inbox_agent's
+        "KD-7": _with(card("Inbox", assignees=(), created=old), edited=old),  # nobody's: inbox_unassigned's
+        "KD-8": _with(card("To Do", assignees=["@owner"], created=old), edited=old),  # not in Inbox
+        "KD-9": card("Inbox", assignees=["@owner"], created=fresh),  # created inside the threshold
+        "KD-10": card("Inbox", assignees=["@owner"], created="2026-10-04T12:00:00Z"),  # exactly 3 days: counts
+        "KD-11": _with(card("Inbox", assignees=["@owner"], created=old), edited="yesterday"),  # unreadable
+    }
+    assert ar.owner_inbox_stale(CFG, cards, NOW) == ["KD-1", "KD-10"]
+    data = copy.deepcopy(SHIPPED)
+    data["rules"]["owner_inbox_stale"]["enabled"] = False
+    assert ar.owner_inbox_stale(ar.load_config(data), cards, NOW) == []
+    data["rules"]["owner_inbox_stale"].update(enabled=True, afterDays=7)
+    assert ar.owner_inbox_stale(ar.load_config(data), cards, NOW) == []
+    # the card events of evaluate never carry it: the reminder is the watch's daily one
+    assert not [e for e in run(cards).events if e.rule == "owner_inbox_stale"]
+
+
+def test_owner_inbox_day_comes_at_the_rules_hour_of_the_owners_clock():
+    # utcOffsetMinutes 180, hour 10: 07:00Z is 10:00 local
+    assert ar.owner_inbox_day(CFG, datetime(2026, 10, 7, 6, 59, tzinfo=timezone.utc)) is None
+    assert ar.owner_inbox_day(CFG, datetime(2026, 10, 7, 7, 0, tzinfo=timezone.utc)).isoformat() == "2026-10-07"
+    # 22:00Z is 01:00 of the next local day: before its hour
+    assert ar.owner_inbox_day(CFG, datetime(2026, 10, 7, 22, 0, tzinfo=timezone.utc)) is None
+    assert ar.owner_inbox_day(CFG, datetime(2026, 10, 7, 20, 59, tzinfo=timezone.utc)).isoformat() == "2026-10-07"
+    data = copy.deepcopy(SHIPPED)
+    data["rules"]["owner_inbox_stale"]["enabled"] = False
+    assert ar.owner_inbox_day(ar.load_config(data), NOW) is None
+    assert CFG.rules["owner_inbox_stale"] == {"enabled": True, "afterDays": 3, "hour": 10}
+
+
+def test_awaiting_owner_is_a_flag():
+    report = run({"KD-1": _with(card("Inbox", assignees=["@dev"]), awaiting_owner="yes")})
+    assert diags(report) == [("invalid_card", "KD-1")]
+
+
+def test_inbox_waiting_leaves_an_agents_card_to_inbox_agent():
+    day_old = "2026-10-06T10:00:00Z"
+    cards = {
+        "KD-1": card("Inbox", assignees=["@dev"], created=day_old),  # inbox_agent's: no inbox_waiting
+        "KD-2": card("Inbox", assignees=["@owner"], created=day_old),  # as before
+        "KD-3": card("Inbox", assignees=(), created=day_old),
+        "KD-4": card("Inbox", assignees=["@boss"], created=day_old),
+        "KD-5": card("Inbox", assignees=["@dev"], created=day_old, labels=["brief-ready"]),
+        "KD-6": _with(card("Inbox", assignees=["@dev"], created=day_old), awaiting_owner=True),
+        "KD-7": card("Inbox", assignees=["@analyst"], created=day_old, labels=["spec:task-brief"]),
+    }
+    assert [e.subject for e in run(cards).events if e.rule == "inbox_waiting"] == [
+        "KD-2", "KD-3", "KD-4", "KD-5", "KD-6", "KD-7"
+    ]
+    # with inbox_agent off (its rollback) the owner's 24-hour line covers the agent's card again
+    data = copy.deepcopy(SHIPPED)
+    data["rules"]["inbox_agent"]["enabled"] = False
+    off = ar.load_config(data)
+    assert [e.subject for e in run(cards, cfg=off).events if e.rule == "inbox_waiting"] == [
+        "KD-1", "KD-2", "KD-3", "KD-4", "KD-5", "KD-6", "KD-7"
+    ]
 
 
 @pytest.mark.parametrize(

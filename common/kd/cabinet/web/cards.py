@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from kd.cabinet import api, defers, deploys, incidents, stage_gate
+from kd.cabinet import api, defers, deploys, incidents, owner_inbox, stage_gate
 from kd.cabinet.web import deps, stepup
 from kd.cabinet.web.errors import Failure
 
@@ -499,10 +499,15 @@ async def inbox(request: Request, user: deps.User = Depends(deps.current_user)):
         if service.users.can(user.id, "deploys.read")
         else []
     )
+    # the owner's own Inbox cards nothing moved for days, each with its actions (KD-9577)
+    principal = deps.principal(user)
+    stale = await service.locked(lambda: owner_inbox.stale(service.ctx, principal))
     return {
         "decisions": [d for d in mine if d["type"] != "question"],
         "questions": [d for d in mine if d["type"] == "question"],
         "review": review,
         "incidents": alarms,  # open crit nobody acknowledged or muted
         "deploys": failed,  # failed runs that ended cards' deploy waits, nobody saw yet
+        "stale": stale,
+        "stale_days": await service.locked(lambda: owner_inbox.days(service.ctx)) if stale else 0,
     }

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from kd import delegation
-from kd.cabinet import api, decisions, projects_api, store, users
+from kd.cabinet import api, decisions, flow, projects_api, store, users
 from cabinet_env import CabinetEnv
 
 GRANT = "a" * 32
@@ -48,9 +48,10 @@ def test_the_id_comes_from_the_name(name, want):
 def test_a_created_project_is_a_project_at_once(env):
     made = call(env, "owner", {"op": "project.create", "name": "Сайт", "route": "@dev"})["project"]
     assert (made["id"], made["name"], made["route"]) == ("sayt", "Сайт", "@dev")
-    # a person's card in it goes to its route; the agents' executor takes it too — no restart
+    # a person's card in it is briefed and started on its route; the agents' executor takes it too — no restart
     card = call(env, "owner", {"op": "user.card.create", "title": "Форма", "project": "sayt"})["card"]
-    assert card["assignee"] == "@dev"
+    assert card["assignee"] == "@analyst"
+    assert flow.target(env.ctx, env.store.card(card["id"])) == "@dev"
     created = env.call("digi", {"op": "worker.create", "agent": "dev", "title": "Тесты формы", "project": "sayt"})
     assert created["card"]["project"] == "sayt"
     assert "sayt" in env.call("digi", {"op": "project.list"})["projects"]
@@ -229,7 +230,7 @@ def test_a_new_route_holds_for_new_cards_only(env):
     call(env, "owner", {"op": "project.update", "id": "digipaddock", "route": "@sysadmin"})
     assert env.store.card(old.id).assignee == "@dev"  # an open card keeps its assignee
     new = call(env, "owner", {"op": "user.card.create", "title": "Новая", "project": "digipaddock"})["card"]
-    assert new["assignee"] == "@sysadmin"
+    assert flow.target(env.ctx, env.store.card(new["id"])) == "@sysadmin"  # its brief starts it there
 
 
 # --- delete (AC6) ----------------------------------------------------------------------------------------------
