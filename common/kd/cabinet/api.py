@@ -776,7 +776,8 @@ def _revision(request) -> int:
 
 
 def _root_card_create(ctx, principal, request):
-    """``kd-cabinet create`` as root: a card in Inbox for the project's route (or ``assignee``)."""
+    """``kd-cabinet create`` as root: a card in Inbox for ``assignee``; with no agent named, the owner's task as in
+    the web — To Do on the analyst for its brief where the project's route takes work (KD-9583), else the route."""
     project = request.get("project")
     if not isinstance(project, str) or project not in ctx.routing().projects:
         raise ApiError("invalid", "unknown project")
@@ -788,6 +789,8 @@ def _root_card_create(ctx, principal, request):
         "description": _text(request.get("description", ""), "description", empty=True),
         "created_by": ROOT_ACTOR,
     }
+    if not request.get("assignee") and _briefed_first(ctx, project):
+        values.update(status="To Do", assignee=ANALYST, labels=[BRIEF_SPEC])
     return _written(_apply(ctx, boss_board.Create(values), ROOT_ACTOR))
 
 

@@ -5,7 +5,8 @@
 started by systemd with the listening socket); the base's projects table is the board's projects.
 ``cards [-s STATUS] [-a @who] [-p PROJECT] [-l LABEL]`` and ``card KD-n`` read the
 board through the socket, as whoever runs them.
-``create "<title>" -p PROJECT [-a @who] [-d TEXT]`` makes a card in Inbox and ``edit KD-n [-s STATUS]
+``create "<title>" -p PROJECT [-a @who] [-d TEXT]`` makes a card in Inbox for the agent named (without ``-a``, as the
+owner's task in the web: To Do on the analyst for its brief where the route takes work) and ``edit KD-n [-s STATUS]
 [-a @who] [--priority P] [--check-ac N] [--uncheck-ac N] [-c "comment"]`` changes one (as root
 through the socket, actor ``root``: the maintainer's own cards and clean-ups; a person's clicks stay in
 the web). ``-s Cancelled`` closes a card without the work (outcome ``cancelled``);
@@ -455,7 +456,7 @@ def user(args, client, *, out, err) -> int:
 
 
 def create(args, client, *, out) -> int:
-    """A card in Inbox as root (the host's own writes: the maintainer's task cards)."""
+    """A card as root (the host's own writes: the owner's task cards; without ``-a`` the analyst's brief first)."""
     request = {
         "op": "card.create",
         "title": args.title,

@@ -31,7 +31,7 @@ see [cabinet.md](cabinet.md) for the screens and [roles.md](roles.md) for the ag
 
 | Command | What it does |
 |---|---|
-| `kd-cabinet create "<title>" -p PROJECT [-a @who] [-d TEXT]` | A new card in Inbox for the project; the assignee defaults to the project's route (`kd-task projects`). Prints the card's line. |
+| `kd-cabinet create "<title>" -p PROJECT [-a @who] [-d TEXT]` | A new card, as the owner's own in the cabinet. Without `-a`, in a project whose route is an agent that takes work, the card goes to the analyst in To Do with `spec:task-brief` and follows the brief's path (size S starts by itself, M and L wait for one approval); otherwise, and with `-a`, it lands in Inbox for the agent named or the project's route (`kd-task projects`). Prints the card's line. |
 | `kd-cabinet edit KD-n [-s STATUS] [-a @who] [--priority P] [--check-ac N]… [--uncheck-ac N]… [-c "comment"]` | Field changes and an optional comment at the revision just read; at least one change or a comment is required. `-s Cancelled` closes the card without the work (outcome `cancelled`, a reason in the comment); a card closed as Done by mistake may be moved to Cancelled the same way. |
 | `kd-cabinet edit KD-n --duplicate-of KD-m [-c "comment"]` | Closes KD-n as Cancelled, a duplicate of KD-m (KD-m must exist and differ; no other status goes with it). |
 | `kd-cabinet defer KD-n --until MOMENT [--reason TEXT]` | Puts the card off until a moment — the same as the owner's “Put off until…”: out of the inbox and the agents' attention until then, woken by the cabinet with a notice. The moment carries its time zone (`2026-11-16T09:00+03:00` or `…Z`), at least 10 minutes away, at most 90 days. A closed card is refused. |

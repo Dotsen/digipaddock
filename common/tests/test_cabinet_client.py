@@ -151,7 +151,8 @@ def test_kd_cabinet_creates_and_edits_a_card_as_root(tmp_path):
     cab = _kd_cabinet()
     out, err = io.StringIO(), io.StringIO()
     local = client.LocalClient(env.ctx, env.principal("root"))
-    assert cab.main(["create", "Чистка", "-p", "digipaddock", "-d", "зачем"], client=local, out=out, err=err) == 0
+    create = ["create", "Чистка", "-p", "digipaddock", "-a", "@dev", "-d", "зачем"]
+    assert cab.main(create, client=local, out=out, err=err) == 0
     assert out.getvalue() == "KD-1 · Inbox · @dev · Чистка\n"
     assert env.store.card("KD-1").description == "зачем" and env.store.card("KD-1").created_by == "root"
     out = io.StringIO()
@@ -165,7 +166,12 @@ def test_kd_cabinet_creates_and_edits_a_card_as_root(tmp_path):
     assert cab.main(["edit", "KD-1", "--uncheck-ac", "1", "--check-ac", "2"], client=local, out=io.StringIO(), err=err) == 0
     assert [a.checked for a in env.store.card("KD-1").acceptance] == [False, True]
     assert cab.main(["edit", "KD-1", "--check-ac", "3"], client=local, out=out, err=err) == 2 and "item 3" in err.getvalue()
-    digi = client.LocalClient(env.ctx, env.principal("digi"))
+    # no agent named: the owner's task as in the web — the analyst's brief in To Do (KD-9583)
+    out = io.StringIO()
+    assert cab.main(["create", "Отчёт", "-p", "digipaddock"], client=local, out=out, err=err) == 0
+    brief = env.store.card("KD-2")
+    assert (brief.status, brief.assignee, brief.labels) == ("To Do", "@analyst", ("spec:task-brief",))
+    digi =client.LocalClient(env.ctx, env.principal("digi"))
     assert cab.main(["create", "x", "-p", "digipaddock"], client=digi, out=out, err=err) == 2  # root only
 
 

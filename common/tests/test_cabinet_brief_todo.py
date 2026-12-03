@@ -379,6 +379,39 @@ def test_a_named_card_or_an_owners_project_stays_in_inbox(
     assert "spec:task-brief" not in made["labels"]
 
 
+def root():
+    return api.Principal("root", 0, "root")
+
+
+def test_a_root_card_with_no_agent_goes_to_the_analyst_in_to_do(env):
+    """``kd-cabinet create`` without ``-a`` (the owner's session on the host) takes the cabinet's path (KD-9583)."""
+    made = api.dispatch(
+        env.ctx, root(), {"op": "card.create", "project": "digipaddock", "title": "Отчёт"}
+    )["card"]
+    assert (made["status"], made["assignee"]) == ("To Do", "@analyst")
+    assert made["labels"] == ["spec:task-brief"]
+    [command] = env.store.commands(card=made["id"])
+    assert (command["agent"], command["kind"]) == ("analyst", "assigned")
+
+
+@pytest.mark.parametrize(
+    "project, assignee, expected",
+    [
+        ("digipaddock", "@dev", "@dev"),  # ``-a``: the agent named, as before
+        ("web", None, "@owner"),  # a project the owner holds keeps its route
+    ],
+)
+def test_a_named_root_card_or_an_owners_project_stays_in_inbox(
+    env, project, assignee, expected
+):
+    request = {"op": "card.create", "project": project, "title": "Отчёт"}
+    if assignee is not None:
+        request["assignee"] = assignee
+    made = api.dispatch(env.ctx, root(), request)["card"]
+    assert (made["status"], made["assignee"]) == ("Inbox", expected)
+    assert "spec:task-brief" not in made["labels"]
+
+
 def test_write_the_brief_puts_an_inbox_card_on_the_analyst_in_to_do(env):
     card = env.card(status="Inbox", assignee="@dev")
     api.dispatch(

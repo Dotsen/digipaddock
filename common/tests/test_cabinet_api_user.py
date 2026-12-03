@@ -449,10 +449,12 @@ def test_owner_asks_the_analyst_for_a_brief(tmp_path):
 
 
 def test_root_creates_and_edits_cards_from_the_host(tmp_path):
-    """kd-cabinet create|edit: actor root, Inbox for the route, a person's field checks, a signed comment."""
+    """kd-cabinet create|edit: actor root, Inbox for the agent named, a person's field checks, a signed comment
+    (with no agent named — the analyst's brief: test_cabinet_brief_todo)."""
     env = _env(tmp_path)
     card = env.call(
-        "root", {"op": "card.create", "title": " Чистка доски ", "project": "digipaddock"}
+        "root",
+        {"op": "card.create", "title": " Чистка доски ", "project": "digipaddock", "assignee": "@dev"},
     )["card"]
     assert card["title"] == "Чистка доски" and card["status"] == "Inbox"
     assert card["assignee"] == "@dev" and card["created_by"] == "root"

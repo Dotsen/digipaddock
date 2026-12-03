@@ -26,12 +26,3 @@ reason = "minimatch 10.2.6 only via glob 11.1.0 of workbox-build at build time: 
 id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-03-02
 reason = "minimatch 10.2.6 only via glob 11.1.0 of workbox-build at build time: escape() is never called, patterns are the static ones of vite.config.ts"
-
-# CVE-2026-140012: terser copies an input source map's sourcesContent into its output map (fixed in 5.51.3). The
-# cabinet's terser 5.51.2 is only the minifier of @rollup/plugin-terser under workbox-build's generateSW and an
-# optional peer of vite; the cabinet builds its worker with injectManifest (vite's own minifier, no terser) and
-# with sourcemap: false, so terser never runs. The next lock refresh takes 5.51.3.
-[[IgnoredVulns]]
-id = "GHSA-6jpm-p5cq-9q44"
-ignoreUntil = 2027-03-01
-reason = "terser 5.51.2 never runs in the cabinet build: injectManifest minifies with vite's own minifier, sourcemap: false"
