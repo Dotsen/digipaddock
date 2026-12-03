@@ -19,7 +19,8 @@ The card: the servers to audit and the documents to compare — the Servers sect
   - schedules: `ssh-ro <server> 'crontab -l -u root'`, `ssh-ro <server> 'ls -la /etc/cron.d'`;
   - containers, firewall and VPN: `ssh-ro <server> 'docker ps -a'`, `ssh-ro <server> 'ufw status verbose'`, `ssh-ro <server> 'iptables -S'`, `ssh-ro <server> 'wg show interfaces'`;
   - databases, only on a server whose Servers entry has MySQL: `ssh-ro <server> mysql -e "SHOW DATABASES"`;
-  - directories and sizes: `ssh-ro <server> 'ls -la /var/www'`, `ssh-ro <server> 'ls -la /opt'`, `ssh-ro <server> 'df -h'`, `ssh-ro <server> 'free -m'`.
+  - directories and sizes: `ssh-ro <server> 'ls -la /var/www'`, `ssh-ro <server> 'ls -la /opt'`, `ssh-ro <server> 'df -h'`, `ssh-ro <server> 'free -m'`;
+  - leftovers of steps (names, sizes and times, never the content): `ssh-ro <server> 'find /root -maxdepth 3 -regex /root/kd-.+ -ls'` (the step copies `/root/kd-<n>/`), `ssh-ro <server> 'find /tmp -maxdepth 2 -ls'`.
 - Use only the reads the gate allows; the sysadmin's instructions list them (Tools, `ssh-ro`). A statement the gate refuses, a channel you lack, a server that does not answer or a document you cannot read goes to `unchecked` with the reason — never widen access, switch to another reader or count it as matching.
 - A drift is a statement and a fact that differ, or a fact the documents do not mention (an unlisted service, port or site). For each say what to fix: the document (it is outdated) or the server (it departs from the documented intent); when you cannot tell which, say so.
 - Do not repeat a read already in the card unless its time matters; never read secrets — configuration files with credentials stay unread even when a document names them.

@@ -100,6 +100,11 @@ SUDO_EXACT = (
     ("ls", "-la", "/etc/sudoers.d"),  # For the root-owned directory at mode 0750, show names, owners, and permissions only.
     ("ssh-keygen", "-lf", "/root/.ssh/authorized_keys"),  # Show root key fingerprints, types, and comments. Keep the keys themselves private.
     ("agent-hindsight-usage",),  # Report only numeric Hindsight usage from its units’ PrivateTmp and usage.jsonl.
+    # Listings only, the leftovers of steps (KD-9533): type, mode, owner, size, time and path, no content; find does
+    # not follow links (-P is its default). Under /root only the step copies /root/kd-<n>/ (-regex matches the whole
+    # path; .+ instead of * keeps sudoers free of wildcards); the rest of /root stays closed.
+    ("find", "/root", "-maxdepth", "3", "-regex", "/root/kd-.+", "-ls"),
+    ("find", "/tmp", "-maxdepth", "2", "-ls"),
 )
 # Outside SAFE_PATH, use only these binaries by absolute path. Keep SAFE_PATH fixed.
 SUDO_PATHS = {"agent-sec-snapshot": "/usr/local/bin/agent-sec-snapshot",
@@ -533,6 +538,7 @@ READ_SUDO = frozenset((
     ("needrestart", "-b", "-r", "l"),
     ("certbot", "certificates"),
     ("dnf", "-q", "-C", "check-update", "--security"), ("dnf", "needs-restarting", "-r"),
+    ("find", "/root", "-maxdepth", "3", "-regex", "/root/kd-.+", "-ls"), ("find", "/tmp", "-maxdepth", "2", "-ls"),
 ))
 READ_FORBIDDEN = tuple(re.compile(p, re.ASCII) for p in (
     # who logged in; syslog and messages carry the same sshd/sudo/logind lines (a service's own records are in

@@ -50,6 +50,35 @@ ROOT_OPEN = [
     "needrestart -b -r l",
     "dnf -q -C check-update --security",
     "dnf needs-restarting -r",
+    "find /root -maxdepth 3 -regex /root/kd-.+ -ls",
+    "find /tmp -maxdepth 2 -ls",
+]
+
+# Root's home beyond the step copies and every other listing of /root and /tmp (KD-9533): only the two exact forms
+# run as root, whatever the profile.
+ROOT_HOME_CLOSED = [
+    "cat /root/.ssh/authorized_keys",
+    "ls /root",
+    "ls -la /root",
+    "ls -la /root/.ssh",
+    "ls -la /root/kd-9531",
+    "cat /root/kd-9531/crontab.before",
+    "stat /root/kd-9531",
+    "find /root -maxdepth 3 -ls",
+    "find /root -maxdepth 1",
+    "find /root/.ssh -maxdepth 1 -ls",
+    "find /root/kd-9531 -maxdepth 2 -ls",
+    "find /root -maxdepth 4 -regex /root/kd-.+ -ls",
+    "find /root -maxdepth 3 -regex /root/.+ -ls",
+    "find /root -maxdepth 3 -regex /root/kd-.+ -ls -o -name authorized_keys",
+    "find /root -maxdepth 3 -regex /root/kd-.+ -printf %p",
+    "find /tmp -maxdepth 3 -ls",
+    "find /tmp -maxdepth 2",
+    "find /tmp -maxdepth 2 -ls -newer /root/.ssh/authorized_keys",
+    "find /tmp/kd-evidence -maxdepth 1 -ls",
+    "ls -la /tmp",
+    "cat /tmp/x",
+    "du -sh /root",
 ]
 
 CLOSED_COMMANDS = [
@@ -185,6 +214,13 @@ def test_every_root_form_is_either_listed_as_open_or_closed():
     for form in set(gate.SUDO_EXACT) - gate.READ_SUDO:
         with pytest.raises(gate.Deny, match="сисадмин"):
             gate.check_read(" ".join(form))
+
+
+@pytest.mark.parametrize("raw", ROOT_HOME_CLOSED)
+def test_root_home_and_tmp_open_only_as_the_two_listings(raw):
+    for check in (gate.check_read, gate.check):
+        with pytest.raises(gate.Deny):
+            check(raw)
 
 
 @pytest.mark.parametrize("raw", CLOSED_COMMANDS + ROOT_CLOSED + CLOSED_PATHS)

@@ -85,6 +85,76 @@ def test_sudoers_skips_commands_missing_on_server():
     assert any(ln.endswith("sha256:" + "0" * 64 + " /usr/local/bin/agent-sec-snapshot \"\"") for ln in lines)
 
 
+LISTINGS = {
+    "/root": ("find", "/root", "-maxdepth", "3", "-regex", "/root/kd-.+", "-ls"),
+    "/tmp": ("find", "/tmp", "-maxdepth", "2", "-ls"),
+}
+
+
+def test_sudoers_has_each_listing_exactly_once():
+    lines = gate.sudoers_lines(which=fake_which, digest=lambda path: "0" * 64)
+    assert lines.count("agent-ro ALL=(root) NOPASSWD: /usr/bin/find /root -maxdepth 3 -regex /root/kd-.+ -ls") == 1
+    assert lines.count("agent-ro ALL=(root) NOPASSWD: /usr/bin/find /tmp -maxdepth 2 -ls") == 1
+    assert len([line for line in lines if " /usr/bin/find " in line]) == 2
+
+
+@pytest.mark.parametrize("raw", [" ".join(form) for form in LISTINGS.values()]
+                         + ["find /root -maxdepth 3 -regex '/root/kd-.+' -ls"])
+def test_listings_run_as_root_in_both_profiles(raw):
+    plan = gate.check(raw)
+    assert plan.sudo is True and tuple(plan.argv) in LISTINGS.values()
+    assert gate.check_read(raw) == plan
+
+
+def _tree(base: Path) -> None:
+    (base / ".ssh").mkdir()
+    (base / ".ssh" / "authorized_keys").write_text("ssh-ed25519 SECRETKEY root\n")
+    (base / ".bash_history").write_text("mysql -pSECRET\n")
+    (base / "kd9533").mkdir()  # not a step copy: kd- is the prefix
+    (base / "kd9533" / "x").write_text("SECRET\n")
+    deep = base / "kd-9533" / "before-reboot-20261203T120000Z" / "etc"
+    deep.mkdir(parents=True)
+    (base / "kd-9533" / "crontab.before").write_text("SECRET crontab line\n")
+    (deep.parent / "fstab").write_text("SECRET\n")
+    (deep / "too-deep").write_text("SECRET\n")
+    (base / "kd-9531").symlink_to(base / ".ssh")  # a link is listed, never followed
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="GNU find")
+def test_root_listing_shows_only_step_copies_without_content(tmp_path):
+    base = tmp_path / "root"
+    base.mkdir()
+    _tree(base)
+    argv = [word.replace("/root", str(base)) for word in LISTINGS["/root"]]
+    out = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout.decode()
+    paths = [line.split()[-1] if " -> " not in line else line.split(" -> ")[0].split()[-1]
+             for line in out.splitlines()]
+    root = str(base)
+    assert sorted(paths) == sorted([
+        root + "/kd-9531",
+        root + "/kd-9533",
+        root + "/kd-9533/crontab.before",
+        root + "/kd-9533/before-reboot-20261203T120000Z",
+        root + "/kd-9533/before-reboot-20261203T120000Z/etc",
+        root + "/kd-9533/before-reboot-20261203T120000Z/fstab",
+    ])
+    assert "SECRET" not in out and "authorized_keys" not in out and ".bash_history" not in out
+    for line in out.splitlines():  # find -ls: inode, blocks, mode (type first), links, owner, group, size, date, path
+        assert line.split()[2][0] in "dl-"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="GNU find")
+def test_tmp_listing_stops_at_two_levels_without_content(tmp_path):
+    base = tmp_path / "tmp"
+    (base / "kd-evidence-2026-12-03" / "deeper").mkdir(parents=True)
+    (base / "kd-evidence-2026-12-03" / "unit.service").write_text("SECRET\n")
+    (base / "kd-evidence-2026-12-03" / "deeper" / "third").write_text("SECRET\n")
+    argv = [word.replace("/tmp", str(base)) for word in LISTINGS["/tmp"]]
+    out = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout.decode()
+    assert "unit.service" in out and "/deeper" in out
+    assert "third" not in out and "SECRET" not in out
+
+
 def test_materialize_resolves_paths_and_prefixes_sudo():
     which = {"sudo": "/usr/bin/sudo", "wg": "/usr/bin/wg", "uptime": "/usr/bin/uptime"}.get
     assert gate.materialize(gate.Plan(["wg", "show"], True), which=lambda n, path=None: which(n)) == [
