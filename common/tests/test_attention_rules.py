@@ -466,6 +466,23 @@ def test_inbox_agent_ignores_the_card_age_and_is_off_when_disabled():
 # --- owner_inbox_stale (KD-9577) ------------------------------------------------------------
 
 
+def _owner_inbox_on():
+    """The rule as it was built: shipped off by the owner's word of 03.12.2026, its tests turn it on."""
+    data = copy.deepcopy(SHIPPED)
+    data["trustedWorkers"] = ["@dev", "@sysadmin"]
+    data["rules"]["owner_inbox_stale"]["enabled"] = True
+    return ar.load_config(data)
+
+
+ON = _owner_inbox_on()
+
+
+def test_owner_inbox_stale_is_shipped_off():
+    assert SHIPPED["rules"]["owner_inbox_stale"] == {"enabled": False, "afterDays": 3, "hour": 10}
+    still = {"KD-1": card("Inbox", assignees=["@owner"], created="2026-09-01T10:00:00Z")}
+    assert ar.owner_inbox_stale(CFG, still, NOW) == [] and ar.owner_inbox_day(CFG, NOW) is None
+
+
 def test_owner_inbox_stale_picks_only_the_owners_still_cards():
     # NOW is 07.10 12:00Z; the threshold is 3 days: 04.10 12:00Z
     old, fresh = "2026-10-01T10:00:00Z", "2026-10-05T10:00:00Z"
@@ -482,7 +499,7 @@ def test_owner_inbox_stale_picks_only_the_owners_still_cards():
         "KD-10": card("Inbox", assignees=["@owner"], created="2026-10-04T12:00:00Z"),  # exactly 3 days: counts
         "KD-11": _with(card("Inbox", assignees=["@owner"], created=old), edited="yesterday"),  # unreadable
     }
-    assert ar.owner_inbox_stale(CFG, cards, NOW) == ["KD-1", "KD-10"]
+    assert ar.owner_inbox_stale(ON, cards, NOW) == ["KD-1", "KD-10"]
     data = copy.deepcopy(SHIPPED)
     data["rules"]["owner_inbox_stale"]["enabled"] = False
     assert ar.owner_inbox_stale(ar.load_config(data), cards, NOW) == []
@@ -494,15 +511,12 @@ def test_owner_inbox_stale_picks_only_the_owners_still_cards():
 
 def test_owner_inbox_day_comes_at_the_rules_hour_of_the_owners_clock():
     # utcOffsetMinutes 180, hour 10: 07:00Z is 10:00 local
-    assert ar.owner_inbox_day(CFG, datetime(2026, 10, 7, 6, 59, tzinfo=timezone.utc)) is None
-    assert ar.owner_inbox_day(CFG, datetime(2026, 10, 7, 7, 0, tzinfo=timezone.utc)).isoformat() == "2026-10-07"
+    assert ar.owner_inbox_day(ON, datetime(2026, 10, 7, 6, 59, tzinfo=timezone.utc)) is None
+    assert ar.owner_inbox_day(ON, datetime(2026, 10, 7, 7, 0, tzinfo=timezone.utc)).isoformat() == "2026-10-07"
     # 22:00Z is 01:00 of the next local day: before its hour
-    assert ar.owner_inbox_day(CFG, datetime(2026, 10, 7, 22, 0, tzinfo=timezone.utc)) is None
-    assert ar.owner_inbox_day(CFG, datetime(2026, 10, 7, 20, 59, tzinfo=timezone.utc)).isoformat() == "2026-10-07"
-    data = copy.deepcopy(SHIPPED)
-    data["rules"]["owner_inbox_stale"]["enabled"] = False
-    assert ar.owner_inbox_day(ar.load_config(data), NOW) is None
-    assert CFG.rules["owner_inbox_stale"] == {"enabled": True, "afterDays": 3, "hour": 10}
+    assert ar.owner_inbox_day(ON, datetime(2026, 10, 7, 22, 0, tzinfo=timezone.utc)) is None
+    assert ar.owner_inbox_day(ON, datetime(2026, 10, 7, 20, 59, tzinfo=timezone.utc)).isoformat() == "2026-10-07"
+    assert ar.owner_inbox_day(CFG, NOW) is None  # off as shipped
 
 
 def test_awaiting_owner_is_a_flag():

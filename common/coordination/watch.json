@@ -18,6 +18,6 @@
     "brief_ready": {"enabled": true},
     "inbox_unassigned": {"enabled": true},
     "inbox_agent": {"enabled": true, "escalateAfterHours": 8},
-    "owner_inbox_stale": {"enabled": true, "afterDays": 3, "hour": 10}
+    "owner_inbox_stale": {"enabled": false, "afterDays": 3, "hour": 10}
   }
 }

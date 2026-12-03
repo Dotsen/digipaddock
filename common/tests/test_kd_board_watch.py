@@ -282,7 +282,25 @@ def _reminders(env):
     return [n for n in env.sent if n[1] == watch.OWNER_INBOX_NOTICE]
 
 
+def _owner_inbox_on(env):
+    """The rule ships off (the owner's word of 03.12.2026); its tests turn it on in the watch's copy."""
+    path = Path(env.paths.config)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["rules"]["owner_inbox_stale"]["enabled"] = True
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_the_owners_inbox_reminder_is_shipped_off(env):
+    env.coordinator()
+    env.cab.now = "2026-10-01T08:00:00Z"
+    env.card("KD-1", status="Inbox", assignee="@owner")
+    rc, _ = env.tick()
+    assert rc == 0 and _reminders(env) == []
+    assert "ownerInbox" not in json.loads((env.root / "watch-state.json").read_text())
+
+
 def test_the_owners_still_inbox_is_reminded_once_a_day_from_its_hour(env):
+    _owner_inbox_on(env)
     env.coordinator()  # the card events go to the coordinator: env.sent holds only the reminder
     env.cab.now = "2026-10-01T08:00:00Z"  # a week before the tick
     env.card("KD-1", status="Inbox", assignee="@owner", title="<b>секрет</b>")
@@ -303,6 +321,7 @@ def test_the_owners_still_inbox_is_reminded_once_a_day_from_its_hour(env):
 
 
 def test_a_day_without_still_cards_sends_nothing_and_a_failed_notice_is_retried(env):
+    _owner_inbox_on(env)
     env.coordinator()
     env.card("KD-1", status="Inbox", assignee="@owner")  # an hour old
     rc, _ = env.tick()
@@ -319,6 +338,7 @@ def test_a_day_without_still_cards_sends_nothing_and_a_failed_notice_is_retried(
 
 
 def test_an_edited_or_put_off_card_leaves_the_reminder(env):
+    _owner_inbox_on(env)
     env.coordinator()
     env.cab.now = "2026-10-01T08:00:00Z"
     env.card("KD-1", status="Inbox", assignee="@owner")

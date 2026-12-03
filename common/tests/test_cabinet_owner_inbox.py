@@ -1,9 +1,11 @@
 """The owner's own Inbox cards nothing moved for days (KD-9577): the inbox's block, its actions and its badge."""
 
+import json
+
 import pytest
 from web_env import WebEnv
 
-from kd.cabinet import api, decisions, defers
+from kd.cabinet import api, decisions, defers, owner_inbox
 
 OLD, NOW = (
     "2026-10-01T08:00:00Z",
@@ -11,12 +13,36 @@ OLD, NOW = (
 )  # a week apart; the rule's threshold is 3 days
 
 
-@pytest.fixture
-def w(tmp_path):
+def _env(tmp_path, enabled: bool):
     w = WebEnv(tmp_path)
     w.users.create("owner", "Владелец", roles=[("owner", "*")], actor="root")
     w.users.create("anna", "Анна", roles=[("partner", ["web"])], actor="root")
+    # the rule ships off (the owner's word of 03.12.2026); the block's tests turn it on in their own copy
+    data = json.loads(owner_inbox.WATCH.read_text(encoding="utf-8"))
+    data["rules"]["owner_inbox_stale"]["enabled"] = enabled
+    (tmp_path / "watch.json").write_text(json.dumps(data), encoding="utf-8")
+    w.env.ctx.watch_config = str(tmp_path / "watch.json")
     return w
+
+
+@pytest.fixture
+def w(tmp_path):
+    return _env(tmp_path, True)
+
+
+def test_the_block_is_empty_while_the_rule_is_off(tmp_path):
+    shipped = json.loads(owner_inbox.WATCH.read_text(encoding="utf-8"))["rules"][
+        "owner_inbox_stale"
+    ]
+    assert shipped["enabled"] is False
+    w = _env(tmp_path, False)
+    w.env.now = OLD
+    _owner_card(w)
+    w.env.now = NOW
+    w.login()
+    inbox = _inbox(w)
+    assert inbox["stale"] == [] and inbox["stale_days"] == 0
+    assert api.inbox_count(w.env.ctx, api.Principal("user", -1, "owner")) == 0
 
 
 def _owner_card(w, **over):
