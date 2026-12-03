@@ -3,9 +3,14 @@
 import json
 import socket
 import sys
+from typing import Optional
 
 from kd import admin_task, boss_board
 from kd.cabinet import api, server
+
+# ``notices.UNKNOWN_KEY`` word for word (test_cabinet_notices): not imported, as the session host's imports reach
+# here and must not reach the cabinet's store (test_release_reinstall)
+UNKNOWN_NOTICE_KEY = "key must be a notice.* key of the catalogs"
 
 
 class CabinetError(Exception):
@@ -95,9 +100,10 @@ def admin_card(client, card_id: str) -> admin_task.Card:
     return admin_task.from_record(record)
 
 
-def post_notice(source: str, level: str, key: str, params: dict, card: str = "", client=None) -> bool:
+def post_notice(source: str, level: str, key: str, params: dict, card: str = "", client=None) -> Optional[bool]:
     """A notice in the cabinet; never raises: a refusal or an absent cabinet is one stderr line and False,
-    so a failed notice never fails the work it reports."""
+    so a failed notice never fails the work it reports. None — the cabinet does not know the key: a release
+    switched the code and the cabinet still runs the old one until its restart (KD-9580); the next try takes it."""
     request = {"op": "notice.post", "source": source, "level": level, "key": key, "params": params}
     if card:
         request["card"] = card
@@ -107,7 +113,7 @@ def post_notice(source: str, level: str, key: str, params: dict, card: str = "",
     except (CabinetError, OSError, ValueError) as exc:
         kind = getattr(exc, "kind", exc.__class__.__name__)
         print(f"kd-notice: {source} {key}{' on ' + card if card else ''} not posted ({kind}: {exc})", file=sys.stderr)
-        return False
+        return None if kind == "invalid" and str(exc) == UNKNOWN_NOTICE_KEY else False
 
 
 def publish_pr(pr: dict, client=None) -> dict:

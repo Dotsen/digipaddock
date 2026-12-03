@@ -337,6 +337,25 @@ def test_a_day_without_still_cards_sends_nothing_and_a_failed_notice_is_retried(
     assert len(_reminders(env)) == 2
 
 
+def test_a_notice_key_the_cabinet_does_not_know_yet_is_retried_without_failing_the_tick(env):
+    """KD-9580 (P-973): between a release's switch and the cabinet's restart the old cabinet does not know a new
+    notice key (``notify`` answers None): one journal line, the unit stays green, the next tick tries again."""
+    env.card("KD-1", status="Blocked")
+    env.card("KD-2", status="Inbox", assignee="@owner")
+    env.notify_ok = None
+    rc, err = env.tick(NOW + timedelta(days=3, hours=1))
+    assert rc == 0
+    assert "notice.watch.jams" in err and watch.OWNER_INBOX_NOTICE in err and "повтор" in err
+    (event,) = [e for e in env.events() if e["subject"] == "KD-1"]
+    assert (event["state"], event["attempts"]) == ("pending", 0)
+    assert "ownerInbox" not in json.loads((env.root / "watch-state.json").read_text())
+    env.sent.clear()
+    env.notify_ok = True
+    assert env.tick(NOW + timedelta(days=3, hours=1, minutes=15))[0] == 0
+    assert [e["state"] for e in env.events() if e["subject"] == "KD-1"] == ["dispatched"]
+    assert [n[2]["cards"] for n in _reminders(env)] == ["KD-2"]
+
+
 def test_an_edited_or_put_off_card_leaves_the_reminder(env):
     _owner_inbox_on(env)
     env.coordinator()

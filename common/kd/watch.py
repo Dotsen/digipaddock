@@ -72,7 +72,7 @@ def tick(
     now: datetime,
     paths: Paths,
     wake: Callable[..., str],
-    notify: Callable[[str, str, dict], bool],
+    notify: Callable[[str, str, dict], Optional[bool]],
     activity_owner_uid: Optional[int],
     cards: Callable[[], Optional[Dict[str, Any]]],
     projects: Callable[[], Optional[List[dict]]],
@@ -83,7 +83,7 @@ def tick(
 ) -> int:
     """0 — the tick ran and every due notice was published; 1 — config, board or a notice failed.
 
-    ``notify(level, key, params)`` posts a notice in the cabinet (True — published), ``cards`` is the cabinet's snapshot (``card_snapshot``; None — the cabinet did not answer),
+    ``notify(level, key, params)`` posts a notice in the cabinet (True — published; None — the cabinet does not know its key yet, no failure: ``_post``), ``cards`` is the cabinet's snapshot (``card_snapshot``; None — the cabinet did not answer),
     ``projects`` the cabinet's projects (``{id, route, routed, …}``; None — the cabinet did not answer),
     ``acks`` the coordinator's acknowledgements since the last tick (``{event, action, next_check, reason}``), ``publish`` hands
     the open events to the cabinet. ``activity_owner_uid`` is the base user: the activity
@@ -167,10 +167,19 @@ def owner_inbox(config, cards, now: datetime, last_day, notify, err) -> Tuple[Op
         "days": config.rules[attention_rules.OWNER_INBOX]["afterDays"],
         "cards": _ids(stale),
     }
-    if notify is not None and notify("warn", OWNER_INBOX_NOTICE, params):
-        return day.isoformat(), True
-    print(f"kd-board watch: уведомление не опубликовано в кабинете: {OWNER_INBOX_NOTICE}", file=err)
-    return last_day, False
+    posted = _post(notify, "warn", OWNER_INBOX_NOTICE, params, err)
+    return (day.isoformat(), True) if posted else (last_day, posted is None)
+
+
+def _post(notify, level: str, key: str, params: dict, err) -> Optional[bool]:
+    """``notify`` with its line: True — published, False — failed, None — the cabinet does not know the key yet
+    (between a release's switch and the cabinet's restart, KD-9580): no failure, the next tick tries again."""
+    posted = notify(level, key, params) if notify is not None else False
+    if posted is None:
+        print(f"kd-board watch: кабинет ещё не знает уведомления {key} — повтор на следующем тике", file=err)
+    elif not posted:
+        print(f"kd-board watch: уведомление не опубликовано в кабинете: {key}", file=err)
+    return posted
 
 
 def _ids(card_ids: List[str]) -> str:
@@ -219,29 +228,30 @@ def dispatch(paths: Paths, wake, notify, notes: List[tuple], now: datetime, err)
             elif result == "absent":
                 to_notice = pending
 
-    def post(level: str, key: str, params: dict) -> bool:
-        if notify is not None and notify(level, key, params):
-            return True
-        print(f"kd-board watch: уведомление не опубликовано в кабинете: {key}", file=err)
-        return False
+    failed = []
 
-    ok = all([post(*note) for note in notes])
+    def post(level: str, key: str, params: dict) -> Optional[bool]:
+        posted = _post(notify, level, key, params, err)
+        if posted is False:
+            failed.append(key)
+        return posted
+
+    for note in notes:
+        post(*note)
     if to_notice:
         ids = [e["id"] for e in to_notice]
-        if post("warn", "notice.watch.jams", {"lines": _lines(to_notice)}):
+        posted = post("warn", "notice.watch.jams", {"lines": _lines(to_notice)})
+        if posted:
             attention.mark_dispatched(paths.attention, ids, now)
-        else:
+        elif posted is False:
             attention.mark_failed(paths.attention, ids, now)
-            ok = False
     owner = attention.owner_due(paths.attention)
     if owner:
         if post("warn", "notice.watch.owner", {"lines": _lines(owner)}):
             attention.mark_owner_notified(
                 paths.attention, [e["id"] for e in owner], now
             )
-        else:
-            ok = False
-    return ok
+    return not failed
 
 
 def card_snapshot(records: List[Mapping[str, Any]]) -> Dict[str, Any]:

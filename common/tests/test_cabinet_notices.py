@@ -4,7 +4,7 @@ a thread message on a card or a feed event, a catalog key with parameters, pushe
 import pytest
 from cabinet_env import CabinetEnv
 
-from kd.cabinet import api, i18n, notify, store, view
+from kd.cabinet import api, i18n, notices, notify, view
 from kd.cabinet import client as cabinet_client
 
 
@@ -126,6 +126,16 @@ def test_post_notice_never_raises(env, capsys):
 
     assert cabinet_client.post_notice("watch", "warn", "notice.watch.recovered", {}, client=Down()) is False
     assert "kd-notice" in capsys.readouterr().err
+
+
+def test_post_notice_tells_a_key_the_cabinet_does_not_know_yet(env, capsys):
+    """KD-9580: a release switches the code before the cabinet restarts on it — the old cabinet refuses a new
+    notice key; that is None, not a failure (the caller tries again), and still a stderr line."""
+    assert cabinet_client.UNKNOWN_NOTICE_KEY == notices.UNKNOWN_KEY
+    assert cabinet_client.post_notice("watch", "warn", "notice.watch.nothing", {}, client=env.client("root")) is None
+    assert "notice.watch.nothing" in capsys.readouterr().err
+    # any other refusal stays a failure
+    assert cabinet_client.post_notice("watch", "loud", "notice.watch.recovered", {}, client=env.client("root")) is False
 
 
 # --- push -------------------------------------------------------------------------------------------------------

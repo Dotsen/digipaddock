@@ -22,6 +22,9 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 PARAMS_MAX = 16
 PARAM_MAX = 2000
 PARAMS_BYTES = 4096
+# The refusal of a key the catalogs lack, word for word: ``client.post_notice`` tells it apart, as an older
+# cabinet says it too (KD-9580)
+UNKNOWN_KEY = "key must be a notice.* key of the catalogs"
 
 
 def _invalid(message):
@@ -51,7 +54,7 @@ def _post(ctx, principal, request):
     if level not in LEVELS:
         raise _invalid(f"level is one of {', '.join(LEVELS)}")
     if not isinstance(key, str) or not KEY.fullmatch(key) or key not in i18n.load()[i18n.DEFAULT]:
-        raise _invalid("key must be a notice.* key of the catalogs")
+        raise _invalid(UNKNOWN_KEY)
     params = _params(request.get("params", {}))
     if source not in SOURCES[principal.kind]:
         raise api.ApiError("refused", f"{principal.kind} does not post {source!r} notices")
