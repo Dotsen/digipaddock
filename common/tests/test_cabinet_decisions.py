@@ -1104,7 +1104,7 @@ def test_a_test_zone_plan_is_approved_by_the_rule_without_asking_the_owner(tmp_p
     grant = env.admin.store.load("KD-193")
     assert grant.approved_by == admin_grant.TEST_ZONE and grant.signature == ""
     assert out["approved"] == {"grant": grant.grant_id, "expires": admin_grant.fmt(grant.expires_at),
-                               "envs": ["shop-test"]}
+                               "envs": ["shop-test"], "reads": []}
     d = out["decision"]
     assert (d["type"], d["state"], d["decided_by"], d["grant_id"]) == (
         "admin_plan", "approved", "rule:test-env", grant.grant_id)
@@ -1128,10 +1128,82 @@ def test_a_plan_with_a_step_outside_the_zone_goes_to_the_owner(tmp_path):
 
     env = CabinetEnv(tmp_path)
     mixed = zone_proposal(task_id="KD-193", operations=ZONE_STEPS + [
-        explain({"server": "node-c", "verb": "service.restart", "unit": "nginx.service"})])
+        explain({"server": "node-c", "verb": "service.restart", "unit": "app-worker@alpha.service"})])
     out = _open_plan(env, _zone(env, tmp_path, data=mixed))
     assert "approved" not in out and out["decision"]["state"] == "open" and out["decision"]["step_up"] is True
     assert env.admin.store.load("KD-193") is None and env.store.card("KD-193").status == "Inbox"
+
+
+def test_a_restart_of_a_test_environments_unit_is_of_the_zone(tmp_path):
+    """KD-9536: a restart of a unit the test entry lists under reload is approved by the rule like its reload."""
+    from admin_samples import ZONE_STEPS, explain, zone_proposal
+
+    env = CabinetEnv(tmp_path)
+    plan = zone_proposal(task_id="KD-193", operations=ZONE_STEPS + [
+        explain({"server": "node-c", "verb": "service.restart", "unit": "nginx.service"})])
+    out = _open_plan(env, _zone(env, tmp_path, data=plan))
+    assert out["decision"]["state"] == "approved" and out["approved"]["envs"] == ["shop-test"]
+
+
+# --- a read-only command on production is approved by the rule too (KD-9536) -------------------------------
+def _read_plan(env, *steps, status="Inbox"):
+    """The sysadmin's card on production with a stored plan of ``steps``; its admin_plan payload."""
+    import copy
+
+    from admin_samples import READ_CATALOG, proposal
+    from kd import admin_operations as ops
+    from kd.cabinet import client as cabinet_client
+
+    catalog = lambda: ops.Catalog.from_dict(copy.deepcopy(READ_CATALOG))  # noqa: E731
+    env.admin.catalog = catalog
+    _owner(env)
+    env.put("KD-193", project="admin", assignee="@sysadmin", status=status, servers=["example-prod"])
+    card = cabinet_client.admin_card(env.client("digi-cabinet"), "KD-193")
+    data = proposal(task_id="KD-193", intent="Сверка страницы Monitor", basis="просьба dev", operations=list(steps))
+    plan = admin_proposal_store.submit(
+        env.admin.paths.proposals, json.dumps(data).encode("utf-8"),
+        agent="sysadmin", card=card, catalog=catalog(), inventory=INVENTORY, enabled=ENABLED, now=env.when())
+    return {"task_id": "KD-193", "proposal_sha256": plan.sha256, "card_scope_sha256": card.scope_sha256}
+
+
+def test_a_read_only_compare_on_production_is_approved_by_the_rule(tmp_path):
+    from admin_samples import COMPARE_STEP
+    from kd import admin_grant
+
+    env = CabinetEnv(tmp_path)
+    out = _open_plan(env, _read_plan(env, COMPARE_STEP))
+    grant = env.admin.store.load("KD-193")
+    assert grant.approved_by == admin_grant.TEST_ZONE and grant.signature == ""
+    assert out["approved"]["envs"] == [] and out["approved"]["reads"] == ["shop-prod"]
+    assert out["decision"]["state"] == "approved" and out["decision"]["decided_by"] == "rule:test-env"
+    assert env.call("digi-cabinet", {"op": "decision.list", "state": "open"})["decisions"] == []
+    # the reason is in the decision's line: «только чтение» (the cabinet's sys.decision.rule_approved_read)
+    last = env.store.messages("KD-193")[-1]
+    assert last["payload"]["key"] == "sys.decision.rule_approved_read"
+    assert last["payload"]["params"] == {"envs": "shop-prod", "reads": "shop-prod", "steps": 1}
+    moved = [m for m in env.store.messages("KD-193") if "To Do" in (m.get("body") or "")]
+    assert moved and "только чтения" in moved[-1]["body"]
+
+
+def test_a_compare_with_a_switch_on_production_goes_to_one_signature(tmp_path):
+    from admin_samples import COMPARE_STEP, SWITCH_STEP
+
+    env = CabinetEnv(tmp_path)
+    out = _open_plan(env, _read_plan(env, COMPARE_STEP, SWITCH_STEP))
+    assert "approved" not in out and out["decision"]["state"] == "open" and out["decision"]["step_up"] is True
+    assert env.admin.store.load("KD-193") is None
+    opened = env.call("digi-cabinet", {"op": "decision.list", "state": "open"})["decisions"]
+    assert [d["id"] for d in opened] == [out["decision"]["id"]]  # one decision for the whole plan
+
+
+def test_an_unmarked_command_on_production_always_asks_the_owner(tmp_path):
+    from admin_samples import explain
+
+    env = CabinetEnv(tmp_path)
+    migrate = explain({"server": "example-prod", "verb": "app.tool", "app": "shop-prod", "tool": "spark",
+                       "args": ["migrate"]}, what="Миграции")
+    out = _open_plan(env, _read_plan(env, migrate))
+    assert "approved" not in out and out["decision"]["state"] == "open"
 
 
 def test_proposing_the_same_test_zone_plan_again_answers_the_same_approval(tmp_path):
@@ -1250,7 +1322,7 @@ def test_the_rule_answering_a_live_approval_still_closes_an_older_open_question(
     payload = _zone(env, tmp_path, status="To Do")
     first = _open_plan(env, payload)
     mixed = zone_proposal(task_id="KD-193", operations=ZONE_STEPS + [
-        explain({"server": "node-c", "verb": "service.restart", "unit": "nginx.service"})])
+        explain({"server": "node-c", "verb": "service.restart", "unit": "app-worker@alpha.service"})])
     asked = _open_plan(env, _zone(env, tmp_path, data=mixed, again=True))["decision"]
     assert asked["state"] == "open"
     again = _open_plan(env, _zone(env, tmp_path, again=True))

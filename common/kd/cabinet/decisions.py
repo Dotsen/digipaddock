@@ -278,10 +278,11 @@ class Decisions:
                 self.store._event(requested_by, kind, card, data, thread)
         return self.get(decision_id)
 
-    def record_rule(self, type, *, card, payload, requested_by, rule, grant_id, now, params) -> dict:
+    def record_rule(self, type, *, card, payload, requested_by, rule, grant_id, now, params,
+                    key="sys.decision.rule_approved") -> dict:
         """a decision a rule took instead of the owner, written as already approved — the card keeps the
         plan, who approved it and the owner's Revoke, but nothing is opened: no question, no push, no wake. One
-        ``decision`` line in the thread (``sys.decision.rule_approved`` with ``params``) and one event,
+        ``decision`` line in the thread (``key`` — the rule's reason — with ``params``) and one event,
         ``admin.plan.rule_approved``."""
         if type not in TYPES:
             raise DecisionError("invalid", f"unknown decision type {type!r}")
@@ -298,7 +299,7 @@ class Decisions:
                     "decision": decision_id,
                     "type": type,
                     "state": "approved",
-                    "key": "sys.decision.rule_approved",
+                    "key": key,
                     "params": dict(params),
                 },
                 "",

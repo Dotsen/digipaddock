@@ -250,8 +250,10 @@ except (ops.CatalogError, ValueError) as exc:
     || { echo "the overlay's operations.json: the test environments of $target are malformed" >&2; exit 1; }
 fi
 names=$(printf '%s\n' "$envs" | ${PYTHON:-python} -c "import json, sys; print(' '.join(sorted(json.loads(sys.stdin.buffer.read().decode('utf-8'))['envs'])))")
-if [ -n "$names" ] && [ -n "$PROD" ] && [ "$target" = "$PROD" ]; then
-  echo "the overlay's operations.json marks environments of the production server $target as test ($names): refused" >&2
+# production keeps only read-only entries (the catalog's readonly commands): never a test environment
+tests=$(printf '%s\n' "$envs" | ${PYTHON:-python} -c "import json, sys; envs = json.loads(sys.stdin.buffer.read().decode('utf-8'))['envs']; print(' '.join(sorted(n for n, e in envs.items() if e.get('readonly') is not True)))")
+if [ -n "$tests" ] && [ -n "$PROD" ] && [ "$target" = "$PROD" ]; then
+  echo "the overlay's operations.json marks environments of the production server $target as test ($tests): refused" >&2
   exit 1
 fi
 printf '%s\n' "$envs" | ssh "$target" "$sudo sh -c 'cat > $remote_dir/test_envs.json'"

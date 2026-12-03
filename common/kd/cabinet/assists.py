@@ -308,17 +308,31 @@ def plan_of(store, found: Mapping) -> str:
     return ""
 
 
+def _rollout_cards(store, found: Mapping) -> set:
+    """The plan cards earlier ``server_change`` answers on the same lead card named (``--card``)."""
+    named = set()
+    for (payload,) in store._conn.execute(
+            "SELECT payload FROM events WHERE kind='assist.done' AND card=?", (found["card"],)):
+        data = json.loads(payload)
+        if data.get("card") and data.get("assist") != found["id"]:
+            named.add(data["card"])
+    return named
+
+
 def _plan_card(store, found: dict, plan_id: str, agent: str):
     """The card a ``server_change`` helper opened for the help: its own card — created by it after the help was
-    asked and still held by it — another card than the lead's, still open. A mistyped number is refused: it would
-    move the lead's wait onto a card that has nothing to do with the rollout."""
+    asked, or its open rollout card an earlier rollout request of the same lead card was answered with (one rollout
+    card per change and environment: a repeated request goes on there), still held by it — another card than the
+    lead's, still open. A mistyped number is refused: it would move the lead's wait onto a card that has nothing to
+    do with the rollout."""
     if found["kind"] != "server_change":
         raise _refused(f"help {found['id'][:8]} is a read ({found['kind']}): no card of yours goes with it")
     try:
         plan = store.card(plan_id)
     except store_mod.NotFound:
         raise api.ApiError("not_found", f"{plan_id} not found")
-    mine = plan.created_by == f"@{agent}" and plan.assignee == f"@{agent}" and plan.created >= found["created"]
+    fresh = plan.created >= found["created"] or plan.id in _rollout_cards(store, found)
+    mine = plan.created_by == f"@{agent}" and plan.assignee == f"@{agent}" and fresh
     if plan.id == found["card"] or plan.terminal or not mine:
         raise _refused(f"--card names the open card you opened for this help (kd-task create after it was asked, "
                        f"held by @{agent}), not {plan.id} ({plan.status}, {plan.assignee or 'nobody'})")

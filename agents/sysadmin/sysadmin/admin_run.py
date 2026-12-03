@@ -132,11 +132,13 @@ def main(argv=None, *, env=None, client=None, grants=admin_approval.GRANTS,
             raise Refused(ops.HOME_SCRIPT.format(home=op.server))
         if op.server not in card.servers:
             raise Refused(f"{op.server} is not a server of {task_id}")
-        # an approval by the test-zone rule covers a test environment's steps and nothing else — read from
-        # the catalog of this moment, so a mark taken off (or a grant that names the rule by another path) stops here
-        if grant.approved_by == admin_grant.TEST_ZONE and ops.test_env_of(op, catalog) is None:
-            raise Refused(f"{task_id}: operation {op_index} is no longer a test environment's step; propose the plan "
-                          "again for the owner's signature")
+        # an approval by the test-zone rule covers a test environment's steps and read-only commands and nothing
+        # else — read from the catalog of this moment, so a mark taken off (or a grant that names the rule by another
+        # path) stops here
+        if grant.approved_by == admin_grant.TEST_ZONE and ops.test_env_of(op, catalog) is None \
+                and ops.readonly_of(op, catalog) is None:
+            raise Refused(f"{task_id}: operation {op_index} is no longer a test environment's step or a read-only "
+                          "command; propose the plan again for the owner's signature")
         server = inventory.get(op.server, inventory_path, enabled_path)
         command = ops.remote_command(op, catalog)
         envelope = None

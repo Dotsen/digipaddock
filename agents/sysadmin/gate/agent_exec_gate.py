@@ -479,12 +479,17 @@ def check_step_command(op: Dict[str, Any], command: str) -> Optional[List[str]]:
 # ----------------------------------------------------------------------------------------
 # This server's own list of test environments: root's file, put here by deploy_target.sh from the owner's machine.
 # A plan step that fits an entry word for word runs without the owner's signature — the list is the boundary, so a
-# factory host that holds the exec key can run what the list names and nothing more. No file — no zone.
+# factory host that holds the exec key can run what the list names and nothing more. No file — no zone. An entry
+# marked "readonly" is another environment's read-only commands (production's too): its tools or spark commands and
+# nothing else — no switch, unit or directory.
 TEST_ENVS_JSON = "/etc/agent-exec-gate/test-envs.json"
 TEST_ENVS_OWNER = 0
 MAX_TEST_ENVS = 64 * 1024
 ENV_NAME = re.compile(r"[a-z][a-z0-9-]{0,40}\Z")
-ENV_KEYS = frozenset(("user", "dir", "python", "tools", "php", "spark", "flags", "reload", "read", "probes"))
+ENV_KEYS = frozenset(("user", "dir", "python", "tools", "php", "spark", "flags", "reload", "read", "probes",
+                      "readonly"))
+READONLY_KEYS = frozenset(("readonly", "user", "dir", "python", "tools", "php", "spark"))
+ZONE_UNIT_VERBS = ("service.reload", "service.restart")
 # an entry's probe template and the probes it covers (kd.admin_operations.PROBES, PROBE_NAME)
 ENV_PROBES = re.compile(r"((?:[A-Za-z0-9_][A-Za-z0-9._-]*/)*)probe_\*\.py\Z")
 PROBE_NAME = re.compile(r"probe_[a-z0-9_]+\.py\Z")
@@ -513,6 +518,8 @@ def _test_entry(name: Any, entry: Any) -> Dict[str, Any]:
     user, where = entry["user"], entry["dir"]
     if not isinstance(user, str) or not APP_USER.match(user) or user == "root" \
             or not isinstance(where, str) or not APP_DIR.match(where):
+        raise Deny(ENV_BAD)
+    if "readonly" in entry and (entry["readonly"] is not True or not set(entry) <= READONLY_KEYS):
         raise Deny(ENV_BAD)
     pythons, phps = {"python", "tools"} & set(entry), {"php", "spark"} & set(entry)
     if len(pythons) == 1 or len(phps) == 1 or not (pythons or phps):
@@ -597,11 +604,11 @@ def load_test_envs(path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
 def test_env(op: Any, envs: Dict[str, Dict[str, Any]]) -> Optional[str]:
     """The name of the entry a plan step fits word for word, or None: the entry's account and directory, then one
     of its tools or spark commands (the rest — plain argument words), one of its switches with a value it lists, or
-    a reload of a unit it lists."""
+    a reload or a restart of a unit it lists."""
     if not isinstance(op, dict) or not envs:
         return None
     verb = op.get("verb")
-    if verb == "service.reload":
+    if verb in ZONE_UNIT_VERBS:
         unit = op.get("unit")
         for name in sorted(envs):
             if isinstance(unit, str) and unit in envs[name].get("reload", ()):
@@ -660,7 +667,14 @@ def server_test_envs(catalog: Any, alias: str) -> Dict[str, Any]:
         entry = apps[name]
         if not isinstance(entry, dict) or not isinstance(entry.get("test", False), bool):
             raise Deny("каталог повреждён: запись %s" % _plain(name))
-        if not entry.get("test") or entry.get("server") != alias:
+        if entry.get("server") != alias:
+            continue
+        if not entry.get("test"):
+            readonly = entry.get("readonly", [])
+            if not _strings(readonly):
+                raise Deny("каталог повреждён: запись %s" % _plain(name))
+            if readonly:
+                envs[name] = _readonly_env(name, entry, set(readonly))
             continue
         env = {key: entry[key] for key in ("user", "dir") if key in entry}
         for interpreter, tools in (("python", "tools"), ("php", "spark")):
@@ -689,6 +703,20 @@ def server_test_envs(catalog: Any, alias: str) -> Dict[str, Any]:
     data = {"schema_version": 1, "envs": envs}
     validate_test_envs(data)
     return data
+
+
+def _readonly_env(name: Any, entry: Dict[str, Any], readonly: set) -> Dict[str, Any]:
+    """A non-test entry's read-only commands (kd.admin_operations._readonly_env, mirrored)."""
+    env = {"readonly": True, "user": entry.get("user"), "dir": entry.get("dir")}  # type: Dict[str, Any]
+    tools = entry.get("tools", []) if _strings(entry.get("tools", [])) else []
+    spark = entry.get("spark", []) if _strings(entry.get("spark", [])) else []
+    if not readonly <= set(tools) | set(spark):
+        raise Deny("каталог повреждён: readonly записи %s — не её команды" % _plain(name))
+    if readonly & set(tools):
+        env.update(python=entry.get("python"), tools=sorted(readonly & set(tools)))
+    if readonly & set(spark):
+        env.update(php=entry.get("php"), spark=sorted(readonly & set(spark)))
+    return env
 
 
 def _strings(value: Any) -> bool:

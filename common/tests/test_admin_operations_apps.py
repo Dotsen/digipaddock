@@ -627,9 +627,16 @@ def test_test_env_of_names_the_environment_of_a_step():
     assert ops.test_env_of(check(reload_step(), cat), cat) == "app-staging"
 
 
+def test_a_restart_of_a_reload_unit_is_of_the_test_environment():
+    """KD-9536: a unit a test entry lists under reload may be restarted without the signature too."""
+    cat = zone_catalog()
+    assert ops.test_env_of(check(reload_step(verb="service.restart"), cat), cat) == "app-staging"
+    assert ops.test_env_of(check(reload_step("app-worker@alpha.service", verb="service.restart"), cat), cat) is None
+    assert ops.test_env_of(check(reload_step(verb="service.start"), cat), cat) is None
+
+
 def test_steps_outside_a_test_environment_have_none():
     cat = zone_catalog()
-    assert ops.test_env_of(check(reload_step(verb="service.restart"), cat), cat) is None
     assert ops.test_env_of(check(reload_step("app-worker@alpha.service"), cat), cat) is None  # not in any reload
     assert ops.test_env_of(check(explain({"server": "node-c", "verb": "package.refresh"}), cat), cat) is None
     unmarked = php_catalog()
@@ -649,7 +656,8 @@ def test_the_zone_is_a_plan_whose_every_step_is_of_a_test_environment():
     cat = zone_catalog()
     assert ops.test_zone(_proposal(cat, spark_step(), reload_step(), tool_step()), cat) == ("app-staging", "shop-test")
     assert ops.test_zone(_proposal(cat, env_step()), cat) == ("shop-test",)
-    assert ops.test_zone(_proposal(cat, spark_step(), reload_step(verb="service.restart")), cat) == ()
+    assert ops.test_zone(_proposal(cat, spark_step(), reload_step("app-worker@alpha.service", "service.restart")),
+                         cat) == ()
     assert ops.test_zone(_proposal(cat, explain({"server": "node-c", "verb": "package.refresh"})), cat) == ()
 
 
@@ -710,6 +718,70 @@ def test_a_test_entry_may_name_directories_the_agents_read():
 def test_a_malformed_read_list_is_refused(over, why):
     with pytest.raises(ops.CatalogError, match=why):
         catalog(**over)
+
+
+# --- read-only commands: run without the signature on any server, production too (KD-9536) -------------------
+def read_catalog(protected=(), **over):
+    """shop-test of php_data is production's environment here: no test mark, migrate:status marked read-only."""
+    return ops.Catalog.from_dict(php_data(readonly=["migrate:status"], **over), protected)
+
+
+def test_an_entry_may_mark_its_commands_read_only():
+    cat = read_catalog()
+    assert cat.apps["shop-test"].readonly == {"migrate:status"} and not cat.apps["shop-test"].test
+    assert catalog().apps["app-staging"].readonly == frozenset()
+    both = php_catalog(python="./venv/bin/python", tools=["tools/probe.py", "tools/seed.py"],
+                       readonly=["tools/probe.py", "migrate:status"])
+    assert both.apps["shop-test"].readonly == {"tools/probe.py", "migrate:status"}
+    # production keeps no test environment, but its read-only commands are no test environment
+    assert read_catalog(protected=("node-c",)).apps["shop-test"].readonly == {"migrate:status"}
+
+
+@pytest.mark.parametrize("readonly", [["db:wipe"], "migrate:status", [1], ["tools/partner_admin.py"]])
+def test_read_only_names_only_the_entrys_own_commands(readonly):
+    with pytest.raises(ops.CatalogError, match="readonly"):
+        php_catalog(readonly=readonly)
+
+
+def test_readonly_of_names_the_environment_of_a_read_only_command():
+    cat = read_catalog()
+    assert ops.readonly_of(check(spark_step(args=["migrate:status"]), cat), cat) == "shop-test"
+    assert ops.readonly_of(check(spark_step(args=["migrate", "--force"]), cat), cat) is None
+    assert ops.readonly_of(check(env_step(), cat), cat) is None  # a switch never reads only
+    assert ops.readonly_of(check(tool_step(), cat), cat) is None
+    tools = php_catalog(python="./venv/bin/python", tools=["tools/probe.py"], readonly=["tools/probe.py"])
+    assert ops.readonly_of(check(spark_step(tool="tools/probe.py", args=["--user", "7"]), tools), tools) == "shop-test"
+    # the mark taken off after the step was validated: the step is the owner's to sign again
+    assert ops.readonly_of(check(spark_step(args=["migrate:status"]), cat), php_catalog()) is None
+
+
+def test_the_rule_zone_is_test_steps_and_read_only_commands():
+    raw = php_data(readonly=["migrate:status"])
+    raw["apps"]["app-staging"].update(test=True, reload=["nginx.service"])
+    cat = ops.Catalog.from_dict(raw)
+    read = spark_step(args=["migrate:status"])
+    assert ops.rule_zone(_proposal(cat, read), cat) == ((), ("shop-test",))
+    assert ops.rule_zone(_proposal(cat, read, tool_step(), reload_step(verb="service.restart")), cat) == (
+        ("app-staging",), ("shop-test",))
+    # one other step — a switch of the read environment, an unmarked command — and the plan is the owner's
+    assert ops.rule_zone(_proposal(cat, read, env_step()), cat) == ((), ())
+    assert ops.rule_zone(_proposal(cat, read, spark_step()), cat) == ((), ())
+    assert ops.test_zone(_proposal(cat, read), cat) == ()  # the test zone alone is unchanged
+
+
+def test_the_servers_list_carries_only_the_read_only_commands_of_other_entries():
+    cat = read_catalog()
+    assert ops.test_envs(cat, "node-c") == {"schema_version": 1, "envs": {"shop-test": {
+        "readonly": True, "user": "www-data", "dir": "/var/www/shop.example.test", "php": "php",
+        "spark": ["migrate:status"]}}}
+    tools = php_catalog(python="./venv/bin/python", tools=["tools/probe.py", "tools/seed.py"],
+                        readonly=["tools/probe.py"])
+    assert ops.test_envs(tools, "node-c")["envs"]["shop-test"] == {
+        "readonly": True, "user": "www-data", "dir": "/var/www/shop.example.test", "python": "./venv/bin/python",
+        "tools": ["tools/probe.py"]}
+    # a test entry keeps its whole entry; its read-only marks add nothing
+    marked = ops.Catalog.from_dict(php_data(test=True, readonly=["migrate:status"]))
+    assert "readonly" not in ops.test_envs(marked, "node-c")["envs"]["shop-test"]
 
 
 # --- the probe template (KD-9542): tools/probe_*.py without a catalog change per probe ----------------------------

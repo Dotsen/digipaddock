@@ -15,7 +15,7 @@
     },
     "server_change": {
       "roles": ["sysadmin"],
-      "description": "Prepare and carry out the server steps of the lead's approved card: the helper opens its own admin card with a plan made from the lead's rollout sheet. A plan made only of the catalog's steps of a test environment is approved by the cabinet's rule and runs at once — the answer says what each step showed; any other plan waits for the owner's signature, and the answer names the helper's card."
+      "description": "Prepare and carry out the server steps of the lead's approved card: the helper opens its own admin card with a plan made from the lead's rollout sheet — one card per lead card and environment, a repeated request goes on the one still open. A plan made only of the catalog's steps of a test environment and read-only commands is approved by the cabinet's rule and runs at once — the answer says what each step showed; any other plan waits for the owner's signature, and the answer names the helper's card."
     }
   }
 }

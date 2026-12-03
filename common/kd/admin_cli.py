@@ -63,8 +63,9 @@ def _ask_owner(client, kind: str, task_id: str, payload: dict, cabinet_json: str
         print(f"{prog}: saved, but the owner was not asked ({exc}); run the same command again", file=err)
         return EXIT_ERROR
     approved = answer.get("approved")
-    if approved:  # every step is of a test environment — approved by rule, nothing waits for the owner
-        print(f"approved by the test-environment rule until {approved['expires']} ({', '.join(approved['envs'])}): "
+    if approved:  # every step is of a test environment or read-only — approved by rule, nothing waits for the owner
+        names = list(approved["envs"]) + [f"{name}: read-only" for name in approved.get("reads", ())]
+        print(f"approved by the test-environment rule until {approved['expires']} ({', '.join(names)}): "
               f"run the steps now with kd-admin-run --task {task_id} --op <n>", file=out)
         return 0
     origin = cabinet_config.origin_of(cabinet_json)

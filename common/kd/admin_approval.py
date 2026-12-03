@@ -20,6 +20,7 @@ PROMOTE_REASON = "план одобрен на странице"
 # a plan whose every step belongs to a test environment is approved by rule, without the owner
 TEST_ZONE_TTL = timedelta(hours=24)
 RULE_REASON = "план тестового стенда одобрен правилом"
+READ_REASON = "план только чтения одобрен правилом"  # a read-only command in the plan (the catalog's readonly)
 # a card that carries a brief is started by a person: the start approves the brief and grants its "Operations"
 BRIEF_LABELS = frozenset({"brief-ready", "spec:task-brief"})
 
@@ -65,11 +66,12 @@ class View:
 @dataclass(frozen=True)
 class ZoneApproval:
     """An approval by the test-zone rule: ``fresh`` is False when the same plan was asked again while its approval
-    lives."""
+    lives; ``reads`` — the environments whose read-only commands the plan runs (production's among them)."""
     grant: admin_grant.Grant
     envs: Tuple[str, ...]
     steps: int
     fresh: bool
+    reads: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -231,18 +233,18 @@ class Service:
 
     def approve_test_zone(self, task_id: str, *, card_sha256: str, proposal_sha256: str,
                           now: datetime) -> Optional[ZoneApproval]:
-        """the approval of a plan whose every step belongs to a test environment of the catalog — by rule,
-        for ``TEST_ZONE_TTL``, with no signature; None for any other plan and for a card whose approval the owner
-        revoked (he decides those). The grant names the rule: the executor runs its steps only while they still are
-        a test environment's, and a target only those of its own list."""
+        """the approval of a plan whose every step belongs to a test environment of the catalog or runs a read-only
+        command of it (``ops.rule_zone``) — by rule, for ``TEST_ZONE_TTL``, with no signature; None for any other
+        plan and for a card whose approval the owner revoked (he decides those). The grant names the rule: the
+        executor runs its steps only while they still are of the zone, and a target only those of its own list."""
         card = self._card(task_id)
         try:
             stored = admin_proposal.load(self.paths.proposals, card.task_id, self.agent_uid)
             proposal = self._validate(stored, card) if stored is not None else None
-            envs = ops.test_zone(proposal, self.catalog()) if proposal is not None else ()
+            envs, reads = ops.rule_zone(proposal, self.catalog()) if proposal is not None else ((), ())
         except (admin_proposal.ProposalStoreError, ops.ProposalError, ops.CatalogError, ValueError) as exc:
             raise Refused(str(exc)) from exc
-        if not envs or (card.status == "Inbox" and BRIEF_LABELS & set(card.labels)):
+        if not (envs or reads) or (card.status == "Inbox" and BRIEF_LABELS & set(card.labels)):
             return None
         if card.scope_sha256 != card_sha256 or proposal.sha256 != proposal_sha256:
             raise Conflict(f"{card.task_id}: the card or the proposal changed; propose again")
@@ -255,13 +257,13 @@ class Service:
         if current is not None and current.proposal_sha256 == proposal.sha256:
             try:
                 admin_grant.check_usable(current, card, now)
-                return ZoneApproval(current, envs, len(proposal.operations), False)
+                return ZoneApproval(current, envs, len(proposal.operations), False, reads)
             except (admin_grant.GrantError, admin_task.CardError):
                 pass  # expired or the card moved on: a new approval below
         grant = self.approve(card.task_id, card_sha256=card_sha256, proposal_sha256=proposal_sha256,
                              ttl=TEST_ZONE_TTL, via="rule", now=now, approved_by=admin_grant.TEST_ZONE,
-                             reason=RULE_REASON)
-        return ZoneApproval(grant, envs, len(proposal.operations), True)
+                             reason=READ_REASON if reads else RULE_REASON)
+        return ZoneApproval(grant, envs, len(proposal.operations), True, reads)
 
     def approve(self, task_id: str, *, card_sha256: str, proposal_sha256: str, ttl: timedelta, via: str,
                 now: datetime, approved_by: str = "owner", signer: str = "", signature: str = "",

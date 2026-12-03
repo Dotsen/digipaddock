@@ -182,7 +182,10 @@ class AppEntry:
     ``test`` marks a test environment: its steps — and a reload of the units ``reload`` lists — run without the
     owner's signature on a plan (the test zone); never on the production server. ``read`` names the test
     environment's directories the agents read whole, past the application's own file modes. ``probes`` — the
-    template ``<dir>/probe_*.py``: every ``probe_<a-z0-9_>.py`` of that directory is a tool too."""
+    template ``<dir>/probe_*.py``: every ``probe_<a-z0-9_>.py`` of that directory is a tool too. ``readonly``
+    names those of its listed tools and spark commands that only read — no write to a database or to settings,
+    checked in the code of the project when the mark is added: an ``app.tool`` step of one runs without the
+    signature too, on any server, production included."""
     server: str
     user: str
     dir: str
@@ -198,6 +201,7 @@ class AppEntry:
     reload: FrozenSet[str] = frozenset()
     read: FrozenSet[str] = frozenset()
     probes: str = ""
+    readonly: FrozenSet[str] = frozenset()
 
     def flag_values(self, key: str) -> Optional[FrozenSet[str]]:
         """The values an env switch may take; None for a key the entry does not list."""
@@ -216,9 +220,9 @@ class AppEntry:
     def from_dict(cls, name: str, entry: object, servers: Dict[str, "ServerEntry"]) -> "AppEntry":
         if not isinstance(entry, dict) or not {"server", "user", "dir"} <= set(entry) or not set(entry) <= {
                 "server", "user", "dir", "python", "tools", "php", "spark", "flags", "test", "reload", "read",
-                "probes"}:
+                "probes", "readonly"}:
             raise CatalogError(f"app {name}: keys must be server, user, dir, python and tools, or php and spark, "
-                               "and optional flags, test, reload, read, probes")
+                               "and optional flags, test, reload, read, probes, readonly")
         server, user, where = (entry[k] for k in ("server", "user", "dir"))
         if server not in set(servers):
             raise CatalogError(f"app {name}: server {server!r} is not a server of the catalog")
@@ -270,9 +274,14 @@ class AppEntry:
         if "probes" in entry and (not pythons or not isinstance(probes, str) or not PROBES.fullmatch(probes)):
             raise CatalogError(f"app {name}: probes is the template <dir>/probe_*.py of a python entry "
                                "(tools/probe_*.py)")
+        readonly = entry.get("readonly", [])
+        if not isinstance(readonly, list) or not all(isinstance(r, str) for r in readonly) or not set(
+                readonly) <= set(tools) | set(spark):
+            raise CatalogError(f"app {name}: readonly must be a list of the entry's own tools and spark commands "
+                               "that only read")
         base = dict(server=server, user=user, dir=where, python=python, tools=frozenset(tools), php=php,
                     spark=frozenset(spark), test=test, reload=frozenset(reload), read=frozenset(read),
-                    probes=probes)
+                    probes=probes, readonly=frozenset(readonly))
         flags = entry.get("flags")
         if flags is None:
             return cls(**base)
@@ -453,21 +462,37 @@ def load_catalog(path: Optional[Path] = None) -> Catalog:
     return catalog
 
 
+ZONE_UNIT_VERBS = ("service.reload", "service.restart")  # a test entry's ``reload`` units: re-read or restarted
+
+
 def test_env_of(op: "Operation", catalog: Catalog) -> Optional[str]:
-    """The test environment a step belongs to, or None: an app step of an entry marked test, or a reload
-    of a unit some test entry of that server lists. Read from the catalog of this moment — a mark taken off since
-    the plan was written takes the step out of the zone."""
+    """The test environment a step belongs to, or None: an app step of an entry marked test, or a reload or a
+    restart of a unit some test entry of that server lists. Read from the catalog of this moment — a mark taken off
+    since the plan was written takes the step out of the zone."""
     if op.verb == "app.flag" and op.action == "remove":  # a removed key may be a secret: always the owner's
         return None
     if op.verb in APP_VERBS:
         entry = catalog.apps.get(op.app or "")
         return op.app if entry is not None and entry.test and entry.server == op.server else None
-    if op.verb == "service.reload":
+    if op.verb in ZONE_UNIT_VERBS:
         for name in sorted(catalog.apps):
             entry = catalog.apps[name]
             if entry.test and entry.server == op.server and op.unit in entry.reload:
                 return name
     return None
+
+
+def readonly_of(op: "Operation", catalog: Catalog) -> Optional[str]:
+    """The environment whose read-only command an ``app.tool`` step runs, or None: its tool, or for spark its first
+    argument, is one the entry lists under ``readonly``. Any server — production too; read from the catalog of this
+    moment, so a mark taken off takes the step back to the owner's signature."""
+    if op.verb != "app.tool":
+        return None
+    entry = catalog.apps.get(op.app or "")
+    if entry is None or entry.server != op.server:
+        return None
+    command = (op.args[0] if op.args else "") if op.tool == SPARK and entry.php else op.tool
+    return op.app if command in entry.readonly else None
 
 
 def test_zone(proposal: "Proposal", catalog: Catalog) -> Tuple[str, ...]:
@@ -476,12 +501,31 @@ def test_zone(proposal: "Proposal", catalog: Catalog) -> Tuple[str, ...]:
     return tuple(sorted(set(names))) if names and all(names) else ()
 
 
+def rule_zone(proposal: "Proposal", catalog: Catalog) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """What the cabinet's rule approves without the owner: a plan whose every step is a test environment's
+    (``test_env_of``) or a read-only command (``readonly_of``). The test environments and the environments read,
+    each sorted; ((), ()) when any step is neither — the whole plan is the owner's to sign."""
+    envs, reads = set(), set()
+    for op in proposal.operations:
+        env = test_env_of(op, catalog)
+        read = None if env else readonly_of(op, catalog)
+        if not (env or read):
+            return (), ()
+        (envs if env else reads).add(env or read)
+    return tuple(sorted(envs)), tuple(sorted(reads))
+
+
 def test_envs(catalog: Catalog, server: str) -> dict:
-    """The list a server keeps (its exec gate reads it): the test entries of that server, whole."""
+    """The list a server keeps (its exec gate reads it): the test entries of that server, whole, and of its other
+    entries only the read-only commands — an entry marked ``readonly`` with no switch, unit or directory."""
     envs = {}
     for name in sorted(catalog.apps):
         entry = catalog.apps[name]
-        if not entry.test or entry.server != server:
+        if entry.server != server:
+            continue
+        if not entry.test:
+            if entry.readonly:
+                envs[name] = _readonly_env(entry)
             continue
         env = {"user": entry.user, "dir": entry.dir}
         if entry.python:
@@ -501,6 +545,16 @@ def test_envs(catalog: Catalog, server: str) -> dict:
             env["read"] = sorted(entry.read)
         envs[name] = env
     return {"schema_version": 1, "envs": envs}
+
+
+def _readonly_env(entry: AppEntry) -> dict:
+    env = {"readonly": True, "user": entry.user, "dir": entry.dir}
+    tools, spark = sorted(entry.readonly & entry.tools), sorted(entry.readonly & entry.spark)
+    if tools:
+        env.update(python=entry.python, tools=tools)
+    if spark:
+        env.update(php=entry.php, spark=spark)
+    return env
 
 
 def test_envs_text(envs: dict) -> str:

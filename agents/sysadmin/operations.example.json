@@ -70,6 +70,9 @@
         "migrate",
         "migrate:status"
       ],
+      "readonly": [
+        "migrate:status"
+      ],
       "flags": {
         "file": ".env",
         "format": "env",

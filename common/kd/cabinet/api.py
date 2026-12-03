@@ -1893,10 +1893,14 @@ def _boss_payload(ctx, kind, card, payload) -> dict:
     return payload
 
 
+RULE_KEYS = {False: "sys.decision.rule_approved", True: "sys.decision.rule_approved_read"}
+
+
 def _plan_by_rule(ctx, agent, card, payload):
-    """the sysadmin's plan whose every step belongs to a test environment of the catalog is approved here,
-    by rule — the answer carries ``approved`` and the decision recorded as already approved; None for any other
-    plan, which waits for the owner as before. Asked again while the approval lives — the same answer."""
+    """the sysadmin's plan whose every step belongs to a test environment of the catalog or runs a read-only
+    command of it is approved here, by rule — the answer carries ``approved`` and the decision recorded as already
+    approved, its line naming the reason (a plan that reads names «только чтение»); None for any other plan, which
+    waits for the owner as before. Asked again while the approval lives — the same answer."""
     from kd import admin_approval, admin_grant
     from kd.cabinet import effects
 
@@ -1913,7 +1917,7 @@ def _plan_by_rule(ctx, agent, card, payload):
     if zone is None:
         return None
     approved = {"grant": zone.grant.grant_id, "expires": admin_grant.fmt(zone.grant.expires_at),
-                "envs": list(zone.envs)}
+                "envs": list(zone.envs), "reads": list(zone.reads)}
     ledger = _ledger(ctx)
     for stale in ledger.list(state="open", card=card.id):  # the owner's question about an older plan of the card
         if stale["type"] == "admin_plan":
@@ -1923,7 +1927,9 @@ def _plan_by_rule(ctx, agent, card, payload):
             return {"decision": known, "approved": approved}
     recorded = _decision_call(lambda: ledger.record_rule(
         "admin_plan", card=card.id, payload=payload, requested_by=f"agent:{agent}", rule=admin_grant.TEST_ZONE,
-        grant_id=zone.grant.grant_id, now=now, params={"envs": ", ".join(zone.envs), "steps": zone.steps}))
+        grant_id=zone.grant.grant_id, now=now, key=RULE_KEYS[bool(zone.reads)],
+        params={"envs": ", ".join(zone.envs + zone.reads), "steps": zone.steps,
+                **({"reads": ", ".join(zone.reads)} if zone.reads else {})}))
     return {"decision": recorded, "approved": approved}
 
 

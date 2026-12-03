@@ -1037,6 +1037,27 @@ def test_a_rollout_on_a_test_environment_is_answered_with_its_results():
         assert phrase in workflow, phrase
 
 
+def test_one_rollout_card_per_change_and_environment():
+    """KD-9536: dev asks for an environment's rollout once, after the card's last PR; the sysadmin makes the
+    comparison, the switch and the check one plan on one rollout card, and a failed step is retried there."""
+    workflow = _dev_playbook("merge-and-release.md")
+    for phrase in ("ask for that environment's rollout once, after the card's last PR is merged",
+                   "the comparison (`*:compare`), the switch, the check",
+                   "goes on the sysadmin's rollout card still open", "the retry is a new request",
+                   "under an entry's `readonly` only when its code writes neither a database nor settings"):
+        assert phrase in workflow, phrase
+    board = _section(_agent_text("sysadmin"), "Board")
+    for phrase in ("One card per source card and environment",
+                   "your open `Выкат KD-<n>: <project> <environment>` (`kd-task list -a @sysadmin -p admin`) takes "
+                   "the new plan", "Comparison, switch, check: one plan in that order (a comparison exiting 1 stops "
+                   "it)", "leave KD-<m> open with what it printed"):
+        assert phrase in board, phrase
+    tools = _section(_agent_text("sysadmin"), "Tools")
+    for phrase in ("`service.reload` or `service.restart` of a unit their entries list under `reload`",
+                   "an `app.tool` of an entry's `readonly` command (any server, production too)"):
+        assert phrase in tools, phrase
+
+
 def test_the_server_change_kind_says_what_runs_without_a_signature():
     """the help catalog's description of `server_change` names the one exception to the owner's signature."""
     kinds = json.loads((ROOT / "common/coordination/assist.json").read_text("utf-8"))["kinds"]

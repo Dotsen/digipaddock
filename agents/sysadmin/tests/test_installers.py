@@ -662,6 +662,13 @@ def test_deploy_builds_the_list_from_the_overlays_catalog_and_never_for_producti
     assert "test environments of $target:" in block  # the owner sees what runs unsigned there
 
 
+def test_deploy_lets_production_keep_only_read_only_entries():
+    """KD-9536: production's list may hold the read-only commands of its environments, never a test environment."""
+    block = _envs_block()
+    assert "e.get('readonly') is not True" in block
+    assert 'if [ -n "$tests" ] && [ -n "$PROD" ] && [ "$target" = "$PROD" ]; then' in block
+
+
 def _envs_block():
     start = DEPLOY.index("envs='")
     end = DEPLOY.index('"$signers" | ssh', start)

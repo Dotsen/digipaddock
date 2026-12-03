@@ -1203,6 +1203,7 @@ def zone_verify(envelope, envs=None, now=NOW):
     (zone_op("app.tool", Z_TOOL), "app-staging"),
     (zone_op("app.flag", Z_INI), "app-staging"),
     (zone_op("service.reload", unit="app.service"), "app-staging"),
+    (zone_op("service.restart", unit="app.service"), "app-staging"),  # KD-9536: a restart of a reload unit too
 ])
 def test_a_step_that_fits_an_entry_word_for_word_is_of_that_environment(op, name):
     assert gate.test_env(op, envs_of()) == name
@@ -1230,8 +1231,8 @@ def test_a_step_that_fits_an_entry_word_for_word_is_of_that_environment(op, name
     zone_op("app.flag", Z_SPARK),  # a tool's words under the flag verb
     zone_op("app.tool", Z_ENV),  # the helper is no tool of an entry
     zone_op("service.reload", unit="nginx.service"),  # a unit no entry lists
-    zone_op("service.restart", unit="app.service"),  # only a reload is of the zone
-    zone_op("service.start", unit="app.service"),
+    zone_op("service.restart", unit="nginx.service"),  # a restart of a unit no entry lists
+    zone_op("service.start", unit="app.service"),  # a reload or a restart only
     zone_op("script", script="php spark migrate"),
     zone_op("package.refresh"),
     zone_op("app.tool"),  # no argv at all
@@ -1241,6 +1242,57 @@ def test_a_step_that_fits_an_entry_word_for_word_is_of_that_environment(op, name
 def test_a_step_outside_the_list_is_of_no_environment(op):
     assert gate.test_env(op, envs_of()) is None
     assert gate.test_env(zone_op("app.tool", Z_SPARK), {}) is None  # no list — no zone
+
+
+# --- production's read-only commands in the list (KD-9536) ---------------------------------------------------------
+LIVE_DIR = "/var/www/live.example.test"
+READ_ENVS = {"schema_version": 1, "envs": {"shop-live": {
+    "readonly": True, "user": "www-data", "dir": LIVE_DIR, "php": "php", "spark": ["monitor:compare"]}}}
+R_COMPARE = ZONE_PREFIX + [LIVE_DIR, "php", "spark", "monitor:compare", "--user", "116"]
+R_SWITCH = ZONE_PREFIX + [LIVE_DIR] + HELPER + ["--env", ".env", "monitorsource.page", "api"]
+
+
+def live_op(verb, argv, **over):
+    return zone_op(verb, argv, app="shop-live", **over)
+
+
+def test_a_read_only_entry_runs_its_listed_commands_and_nothing_else():
+    envs = envs_of(READ_ENVS)
+    assert gate.test_env(live_op("app.tool", R_COMPARE), envs) == "shop-live"
+    assert gate.test_env(live_op("app.tool", _swap(R_COMPARE, 9, "migrate")), envs) is None  # an unlisted command
+    assert gate.test_env(live_op("app.flag", R_SWITCH), envs) is None  # a switch is never read-only
+    assert gate.test_env(zone_op("service.restart", unit="app.service"), envs) is None
+
+
+@pytest.mark.parametrize("entry", [
+    {"readonly": True, "user": "www-data", "dir": LIVE_DIR, "php": "php", "spark": ["monitor:compare"],
+     "reload": ["app.service"]},
+    {"readonly": True, "user": "www-data", "dir": LIVE_DIR, "php": "php", "spark": ["monitor:compare"],
+     "read": ["logs"]},
+    {"readonly": True, "user": "www-data", "dir": LIVE_DIR, "php": "php", "spark": ["monitor:compare"],
+     "flags": {"file": ".env", "format": "env", "keys": {"monitorsource.page": ["api"]}}},
+    {"readonly": "yes", "user": "www-data", "dir": LIVE_DIR, "php": "php", "spark": ["monitor:compare"]},
+])
+def test_a_read_only_entry_with_a_switch_unit_or_directory_is_a_broken_list(entry):
+    with pytest.raises(gate.Deny):
+        gate.validate_test_envs({"schema_version": 1, "envs": {"shop-live": entry}})
+
+
+@pytest.mark.parametrize("mode", ["enforce", "observe"])
+def test_main_runs_a_read_only_step_unsigned_and_refuses_it_once_unmarked(host, envs_file, mode):
+    envs_file.write_text(json.dumps(READ_ENVS), encoding="utf-8")
+    raw = json.dumps(unsigned(zone_proposal(live_op("app.tool", R_COMPARE)))).encode("utf-8")
+    code, out, err = host(mode, gate.RUN_WORD, raw)
+    assert (code, err) == (0, "") and host.runs.calls == [R_COMPARE]
+    assert host.logged == ["allow test-env shop-live KD-123 plan step 1 node-c"]
+    # the mark taken off and the server's list rebuilt: the same unsigned step is refused in enforce
+    envs_file.write_text(json.dumps({"schema_version": 1, "envs": {}}), encoding="utf-8")
+    code, out, err = host("enforce", gate.RUN_WORD, raw)
+    assert code == 126 and host.runs.calls == [R_COMPARE] and "подпись владельца passkey" in err
+    switch = json.dumps(unsigned(zone_proposal(live_op("app.flag", R_SWITCH)))).encode("utf-8")
+    envs_file.write_text(json.dumps(READ_ENVS), encoding="utf-8")
+    code, out, err = host("enforce", gate.RUN_WORD, switch)
+    assert code == 126 and host.runs.calls == [R_COMPARE]
 
 
 def test_a_listed_step_verifies_without_a_signature_in_enforce():
@@ -1265,7 +1317,8 @@ def test_without_the_list_an_unsigned_step_is_refused_as_before():
     zone_op("app.tool", _swap(Z_SPARK, 9, "db:wipe")),
     zone_op("app.flag", _swap(Z_ENV, 13, "testing")),
     zone_op("service.reload", unit="nginx.service"),
-    zone_op("service.restart", unit="app.service"),
+    zone_op("service.restart", unit="nginx.service"),
+    zone_op("service.start", unit="app.service"),
     zone_op("script", script="php spark migrate"),
 ])
 def test_an_unsigned_step_outside_the_list_is_refused(op):
@@ -1274,7 +1327,7 @@ def test_an_unsigned_step_outside_the_list_is_refused(op):
 
 
 def test_one_listed_step_does_not_carry_its_neighbour():
-    proposal = zone_proposal(zone_op("app.tool", Z_SPARK), zone_op("service.restart", unit="app.service"))
+    proposal = zone_proposal(zone_op("app.tool", Z_SPARK), zone_op("service.restart", unit="nginx.service"))
     assert zone_verify(unsigned(proposal, 1))["test_env"] == "shop-test"
     with pytest.raises(gate.Deny, match="подпись владельца passkey"):
         zone_verify(unsigned(proposal, 2))
@@ -1493,6 +1546,20 @@ def test_the_gates_list_is_the_catalogs_own():
     catalog = ops.Catalog.from_dict(ZONE_CATALOG)
     for alias in (ALIAS, "node-g"):
         assert json.loads(list_of(alias)[1]) == ops.test_envs(catalog, alias)
+
+
+def test_the_list_carries_the_read_only_commands_of_an_entry_without_the_test_mark():
+    from kd import admin_operations as ops
+
+    marked = json.loads(json.dumps(ZONE_CATALOG))
+    marked["apps"]["shop-live"].update(spark=["monitor:compare", "migrate"], readonly=["monitor:compare"])
+    code, out, err = list_of(ALIAS, marked)
+    assert (code, err) == (0, "") and json.loads(out)["envs"]["shop-live"] == {
+        "readonly": True, "user": "www-data", "dir": "/var/www/live.example.test", "php": "php",
+        "spark": ["monitor:compare"]}
+    assert json.loads(out) == ops.test_envs(ops.Catalog.from_dict(marked), ALIAS)
+    marked["apps"]["shop-live"]["readonly"] = ["db:wipe"]  # not a command of the entry
+    assert list_of(ALIAS, marked)[0] == 2
 
 
 @pytest.mark.parametrize("catalog", [

@@ -731,6 +731,26 @@ def test_a_card_the_helper_opened_before_the_help_is_not_its_plan(cab):
     assert waits.of_command(cab.store, command)[0]["kind"] == "assist"
 
 
+def test_a_repeated_rollout_request_goes_on_the_open_rollout_card(cab):
+    """KD-9536: one rollout card per change and environment — the lead asking again while the sysadmin's rollout
+    card is open is answered with that card, no second one; the wait follows it as before."""
+    record = card(cab)
+    started(cab, record)
+    first = request(cab, record, kind="server_change", step="выкат на staging", key="rollout-staging")["assist"]
+    assign(cab, first["id"])
+    plan = plan_card(cab)
+    plan_reply(cab, first, plan)
+    cab.now = "2026-10-14T12:00:00Z"
+    started(cab, record, kind="continue")  # the lead's next turn asks again (a failed step it fixed)
+    again = request(cab, record, kind="server_change", step="повтор выката на staging",
+                    key="rollout-staging-2")["assist"]
+    assign(cab, again["id"])
+    out = plan_reply(cab, again, plan)
+    assert out["assist"]["state"] == "done"
+    assert [m["payload"].get("card") for m in cab.store.messages(record.id) if m["kind"] == "assist"] == [
+        plan.id, plan.id]
+
+
 def test_a_plan_card_is_named_only_by_a_server_change_done_on_an_open_card(cab):
     record, row, command, plan = waiting_on_rollout(cab)
     failing("invalid", plan_reply, cab, row, plan, state="failed", reason="refused")

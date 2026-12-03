@@ -543,17 +543,17 @@ def test_a_rule_grant_stops_when_the_catalog_drops_the_mark(tmp_path, enabled_al
     for number in (1, 2, 3):
         code, _, err, calls, _, log = run(env, ["--task", "KD-123", "--op", str(number)])
         assert code == 2 and calls == []
-        assert "is no longer a test environment's step; propose the plan again for the owner's signature" in err
+        assert ("is no longer a test environment's step or a read-only command; propose the plan again for the "
+                "owner's signature") in err
     assert log[-1]["event"] == "admin_refused"
 
 
 def test_a_rule_grant_never_runs_a_step_outside_the_zone(tmp_path, enabled_all, monkeypatch):
-    # a grant crafted past the cabinet: the rule's name on a plan with a restart
+    # a grant crafted past the cabinet: the rule's name on a plan with a restart of a unit outside reload
     env = make_env(tmp_path, enabled_all, card=APP_CARD)
     app_catalog(tmp_path, monkeypatch, **ZONE_APP)
     mixed = dict(APP_PLAN, operations=APP_PLAN["operations"] + [
-        {"server": "example-stage", "verb": "service.restart", "unit": "testapi-partner.example.test.service",
-         **EXPLAIN},
+        {"server": "example-stage", "verb": "service.restart", "unit": "testapi.example.test.service", **EXPLAIN},
         {"server": "example-stage", "verb": "package.refresh", **EXPLAIN}])
     rule_grant(env, proposal=mixed)
     for number in (4, 5):
@@ -561,6 +561,53 @@ def test_a_rule_grant_never_runs_a_step_outside_the_zone(tmp_path, enabled_all, 
         assert code == 2 and calls == [] and "no longer a test environment's step" in err
     code, _, err, calls, _, _ = run(env, ["--task", "KD-123", "--op", "1"])  # its zone steps still run
     assert code == 0 and len(calls) == 1
+
+
+def test_a_rule_grant_restarts_a_unit_its_test_environment_lists(tmp_path, enabled_all, monkeypatch):
+    """KD-9536: service.restart of a reload unit of the test environment is of the zone."""
+    env = make_env(tmp_path, enabled_all, card=APP_CARD)
+    app_catalog(tmp_path, monkeypatch, **ZONE_APP)
+    restart = dict(APP_PLAN, operations=[
+        {"server": "example-stage", "verb": "service.restart", "unit": "testapi-partner.example.test.service",
+         **EXPLAIN}])
+    rule_grant(env, proposal=restart)
+    code, _, err, calls, _, log = run(env, ["--task", "KD-123", "--op", "1"])
+    assert code == 0 and len(calls) == 1, err
+    start = [r for r in log if r["event"] == "start"][-1]
+    assert start["command"] == "systemctl restart testapi-partner.example.test.service" and start["test_zone"] is True
+
+
+# --- a grant by the rule runs a read-only command of an environment without the test mark (KD-9536) ---------
+READ_PLAN = dict(PROPOSAL, operations=[
+    {"server": "example-stage", "verb": "app.tool", "app": "app-staging", "tool": "tools/probe.py",
+     "args": ["--user", "116"], **EXPLAIN}])
+READ_APP = dict(APP, tools=["tools/partner_admin.py", "tools/probe.py"], readonly=["tools/probe.py"])
+
+
+def test_a_rule_grant_runs_a_read_only_command(tmp_path, enabled_all, monkeypatch):
+    env = make_env(tmp_path, enabled_all, card=APP_CARD)
+    app_catalog(tmp_path, monkeypatch, **READ_APP)
+    rule_grant(env, proposal=READ_PLAN)
+    runner = Runner()
+    code, _, err, _, _, log = run(env, ["--task", "KD-123", "--op", "1"], runner=runner, envelopes=True)
+    assert code == 0, err
+    envelope = json.loads(runner.feeds[0][0])
+    assert envelope["assertion"] is None and envelope["decision"]["user"] == "rule:test-env"
+    assert [r for r in log if r["event"] == "start"][-1]["test_zone"] is True
+
+
+def test_a_rule_grant_stops_when_the_read_only_mark_is_taken_off(tmp_path, enabled_all, monkeypatch):
+    env = make_env(tmp_path, enabled_all, card=APP_CARD)
+    app_catalog(tmp_path, monkeypatch, **READ_APP)
+    rule_grant(env, proposal=READ_PLAN)
+    app_catalog(tmp_path, monkeypatch, **dict(READ_APP, readonly=[]))
+    code, _, err, calls, _, log = run(env, ["--task", "KD-123", "--op", "1"])
+    assert code == 2 and calls == [] and "a read-only command; propose the plan again" in err
+    assert log[-1]["event"] == "admin_refused"
+    # the owner's own grant of the same plan is not bound to the mark
+    grant(env, proposal=READ_PLAN)
+    code, _, err, calls, _, _ = run(env, ["--task", "KD-123", "--op", "1"])
+    assert code == 0 and len(calls) == 1, err
 
 
 def test_an_owners_grant_is_not_bound_to_the_zone(tmp_path, enabled_all, monkeypatch):

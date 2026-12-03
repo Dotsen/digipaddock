@@ -132,3 +132,22 @@ def zone_proposal(**over):
     """A plan of the test zone: every step is of the test environment shop-test."""
     return proposal(**{"intent": "Миграции тестового стенда", "basis": "просьба dev",
                        "operations": list(ZONE_STEPS), **over})
+
+
+# production's environment of the same project: no test mark, one of its spark commands marked read-only
+READ_CATALOG = {
+    **ZONE_CATALOG,
+    "servers": {**CATALOG["servers"], "example-prod": {"packages": "apt", "install": False, "units": []}},
+    "apps": {
+        **ZONE_CATALOG["apps"],
+        "shop-prod": {
+            "server": "example-prod", "user": "www-data", "dir": "/var/www/shop.example.test", "php": "php",
+            "spark": ["monitor:compare", "migrate"], "readonly": ["monitor:compare"],
+            "flags": {"file": ".env", "format": "env", "keys": {"monitorsource.page": ["legacy", "api"]}},
+        },
+    },
+}
+COMPARE_STEP = explain({"server": "example-prod", "verb": "app.tool", "app": "shop-prod", "tool": "spark",
+                        "args": ["monitor:compare", "--user", "116"]}, what="Сверить страницу Monitor")
+SWITCH_STEP = explain({"server": "example-prod", "verb": "app.flag", "app": "shop-prod", "key": "monitorsource.page",
+                       "value": "api"}, what="Переключить страницу Monitor на API")

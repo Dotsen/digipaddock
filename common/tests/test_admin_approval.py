@@ -503,12 +503,33 @@ def test_a_plan_with_any_other_step_is_not_the_rules(env):
 
     write_card(env, ONE_SERVER.replace("status: To Do", "status: Inbox"))
     mixed = zone_proposal(operations=ZONE_STEPS + [explain({"server": "node-c", "verb": "service.restart",
-                                                            "unit": "nginx.service"})])
+                                                            "unit": "app-worker@alpha.service"})])
     plan = zone_propose(env, mixed)
     svc = zone_service(env)
     assert by_rule(svc, plan, env) is None
     assert svc.view("KD-123", NOW).grant is None and env.board.promotes() == []
     assert env.board.card().status == "Inbox"
+
+
+def test_a_plan_of_read_only_commands_is_the_rules_and_says_it_reads(env):
+    """KD-9536: a read-only command of an environment without the test mark is approved by the rule; the card's
+    move to To Do names the reason."""
+    from admin_samples import ZONE_CATALOG, explain, zone_proposal
+
+    marked = copy.deepcopy(ZONE_CATALOG)
+    del marked["apps"]["shop-test"]["test"], marked["apps"]["shop-test"]["reload"]
+    marked["apps"]["shop-test"]["readonly"] = ["migrate:status"]
+    write_card(env, ONE_SERVER.replace("status: To Do", "status: Inbox"))
+    read = explain({"server": "node-c", "verb": "app.tool", "app": "shop-test", "tool": "spark",
+                    "args": ["migrate:status"]}, what="Показать миграции")
+    plan = admin_proposal.submit(str(env / "proposals"), json.dumps(zone_proposal(operations=[read])).encode("utf-8"),
+                                 agent="sysadmin", card=env.board.card(), catalog=ops.Catalog.from_dict(marked),
+                                 inventory=INVENTORY, enabled=ENABLED, now=NOW)
+    zone = by_rule(zone_service(env, catalog=marked), plan, env)
+    assert (zone.envs, zone.reads, zone.steps) == ((), ("shop-test",), 1)
+    assert zone.grant.approved_by == admin_grant.TEST_ZONE and zone.grant.signature == ""
+    reasons = [m.get("body") or "" for m in env.board.cab.store.messages("KD-123")]
+    assert any(admin_approval.READ_REASON in body for body in reasons)
 
 
 def test_a_plan_is_not_the_rules_once_the_catalog_drops_the_mark(env):
