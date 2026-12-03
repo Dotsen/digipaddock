@@ -52,6 +52,24 @@ WORK_PROJECT_CONFIG = {".claude": "dir", ".mcp.json": "file"}
 # log): the agent's own work/.claude holding only this directory is not project config,
 # nor are the empty read-only mount points the sandbox keeps there while a command runs.
 WORK_RUNTIME_DIRS = frozenset({".cc-writes"})
+# The entries of root's work/.claude (kd.policy WORK_CLAUDE_STUB, the same table: a test holds them equal, KD-9562).
+WORK_CLAUDE_STUB = {
+    name: "file"
+    for name in (
+        "agents",
+        "commands",
+        "hooks",
+        "launch.json",
+        "loop.md",
+        "output-styles",
+        "routines",
+        "scheduled_tasks.json",
+        "settings.json",
+        "settings.local.json",
+        "skills",
+        "workflows",
+    )
+}
 # A repository at work/'s top is the one git finds for the session's cwd, and Claude Code runs git there outside
 # the sandbox: its config could name an fsmonitor or an ssh program. Clones live a level below, work/<Repo>/.git.
 WORK_GIT = ".git"
@@ -475,11 +493,18 @@ def _check_work(fs: Filesystem, work: str, uid: int) -> None:
         if not _root_owned(fs.node(path), "file"):
             raise LaunchError(f"{path} must be a root-owned placeholder file")
     # Project settings, hooks and MCP servers that Claude Code loads from the cwd, outside
-    # the sandbox: absent, or root's.
+    # the sandbox: absent, or root's — work/.claude root's only as the install's stub (KD-9562).
     for item, kind in WORK_PROJECT_CONFIG.items():
         path = f"{work}/{item}"
         node = fs.node(path)
-        if node is None or _root_owned(node, kind):
+        if node is None:
+            continue
+        if _root_owned(node, kind):
+            if item == ".claude" and not _claude_stub(fs, path, uid):
+                raise LaunchError(
+                    f"{path} must be root's stub: only root's empty unwritable entries the sandbox denies there"
+                    " and the agent's .cc-writes"
+                )
             continue
         runtime = _runtime_only if kind == "dir" else _mount_point
         if not runtime(fs, path, uid):
@@ -493,25 +518,44 @@ def _check_work(fs: Filesystem, work: str, uid: int) -> None:
         )
 
 
+def _unwritable_root(node: Node | None, kind: str) -> bool:
+    return node is not None and node.kind == kind and node.uid == ROOT_UID and not node.mode & 0o222
+
+
+def _empty_stub_entry(fs: Filesystem, path: str, kind: str) -> bool:
+    """Root's ``kind`` at ``path``, empty and writable by nobody."""
+    if not _unwritable_root(fs.node(path), kind):
+        return False
+    if kind == "dir":
+        return not fs.names(path)
+    node, data = fs.read(path, 0)
+    return _unwritable_root(node, kind) and not data
+
+
 def _git_stub(fs: Filesystem, path: str) -> bool:
     """The directory root keeps at work/.git, writable by nobody and holding nothing but root's empty unwritable
     entries the sandbox denies there (WORK_GIT_STUB; none, the stub of KD-9541's first release): git passes it by."""
-
-    def unwritable_root(node: Node | None, kind: str) -> bool:
-        return node is not None and node.kind == kind and node.uid == ROOT_UID and not node.mode & 0o222
-
-    if not unwritable_root(fs.node(path), "dir"):
+    if not _unwritable_root(fs.node(path), "dir"):
         return False
-    for name in fs.names(path):
-        kind = WORK_GIT_STUB.get(name)
-        entry = f"{path}/{name}"
-        if kind is None or not unwritable_root(fs.node(entry), kind):
-            return False
-        if kind == "dir" and fs.names(entry):
-            return False
-        if kind == "file" and fs.read(entry, 0)[1]:
-            return False
-    return True
+    return all(
+        name in WORK_GIT_STUB and _empty_stub_entry(fs, f"{path}/{name}", WORK_GIT_STUB[name])
+        for name in fs.names(path)
+    )
+
+
+def _claude_stub(fs: Filesystem, path: str, uid: int) -> bool:
+    """Root's work/.claude (its owner and modes the caller checked): nothing but root's empty unwritable entries the
+    sandbox denies there (WORK_CLAUDE_STUB) and the agent's own sandbox write log; it loads nothing (KD-9562)."""
+
+    def own_dir(node: Node | None) -> bool:
+        return node is not None and node.kind == "dir" and node.uid == uid and not node.mode & SHARED_WRITE
+
+    return all(
+        own_dir(fs.node(f"{path}/{name}"))
+        if name in WORK_RUNTIME_DIRS
+        else name in WORK_CLAUDE_STUB and _empty_stub_entry(fs, f"{path}/{name}", WORK_CLAUDE_STUB[name])
+        for name in fs.names(path)
+    )
 
 
 def _mount_point(fs: Filesystem, path: str, uid: int) -> bool:

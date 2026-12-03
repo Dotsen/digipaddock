@@ -40,6 +40,10 @@ from kd.install_plan import (
     build_plan,
 )
 from kd.policy import (
+    WORK_CLAUDE,
+    WORK_CLAUDE_MODE,
+    WORK_CLAUDE_RUNTIME,
+    WORK_CLAUDE_STUB,
     WORK_GIT,
     WORK_GIT_ENTRY_MODE,
     WORK_GIT_STUB,
@@ -499,6 +503,76 @@ def _git_stub_matches(path: str) -> bool:
             _stub_entry(os.lstat(target / entry), kind, _STUB_OWNER, WORK_GIT_ENTRY_MODE[kind])
             and (kind != "dir" or not os.listdir(target / entry))
             for entry, kind in WORK_GIT_STUB.items()
+        )
+    except (FileNotFoundError, NotADirectoryError, ApplyError):
+        return False
+
+
+def _claude_stub(path: str, agent: tuple[int, int]) -> None:
+    """work/.claude as root's directory (WORK_CLAUDE_MODE) holding root's empty unwritable entries of kd.policy
+    WORK_CLAUDE_STUB and the agent's (``agent``: uid, gid) own WORK_CLAUDE_RUNTIME directory (KD-9562). Like
+    _git_stub, what stands there is lstat-checked: the sandbox's empty read-only mount points give way to root's
+    entries, root's entries and the agent's runtime directory stay, anything else (settings with content, a link, an
+    unknown name) is refused — the agent is quiesced, nothing of it runs meanwhile."""
+    target = _safe_path(path)  # refuses a link at the path itself too
+    try:
+        info = os.lstat(target)
+    except FileNotFoundError:
+        info = None
+    if info is None:
+        target.mkdir(mode=0o700)
+    elif not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid) not in (agent, _STUB_OWNER):
+        raise ApplyError(f"{path} must be absent, the agent's directory or root's stub")
+    for entry in os.listdir(target):
+        entry_info = os.lstat(target / entry)
+        if entry == WORK_CLAUDE_RUNTIME:
+            if not stat.S_ISDIR(entry_info.st_mode) or entry_info.st_uid != agent[0]:
+                raise ApplyError(f"{path}/{entry} must be the agent's directory")
+            continue
+        kind = WORK_CLAUDE_STUB.get(entry)
+        if kind is None:
+            raise ApplyError(f"{path} holds {entry!r}, not an entry of root's stub: no project settings in work/")
+        if _stub_entry(entry_info, kind, _STUB_OWNER, None) and (kind != "dir" or not os.listdir(target / entry)):
+            continue
+        if _stub_entry(entry_info, "file", agent, None) and not entry_info.st_mode & 0o222:
+            (target / entry).unlink()  # the sandbox's mount point of a command that ran here
+            continue
+        raise ApplyError(f"{path}/{entry} is not an empty entry of root's stub")
+    os.chmod(target, 0o700, follow_symlinks=False)  # a test's own user writes the entries below as well
+    for entry, kind in WORK_CLAUDE_STUB.items():
+        item = target / entry
+        if not os.path.lexists(item):
+            if kind == "dir":
+                item.mkdir(mode=0o700)
+            else:
+                os.close(os.open(item, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        os.chown(item, *_STUB_OWNER, follow_symlinks=False)
+        os.chmod(item, WORK_GIT_ENTRY_MODE[kind], follow_symlinks=False)
+    runtime = target / WORK_CLAUDE_RUNTIME
+    if not os.path.lexists(runtime):
+        runtime.mkdir(mode=0o700)
+        os.chown(runtime, *agent, follow_symlinks=False)
+    os.chown(target, *_STUB_OWNER, follow_symlinks=False)
+    os.chmod(target, WORK_CLAUDE_MODE, follow_symlinks=False)
+
+
+def _claude_stub_matches(path: str, agent_uid: int) -> bool:
+    try:
+        target = _safe_path(path)
+        if not _stub_entry(os.lstat(target), "dir", _STUB_OWNER, WORK_CLAUDE_MODE) or set(os.listdir(target)) != {
+            *WORK_CLAUDE_STUB,
+            WORK_CLAUDE_RUNTIME,
+        }:
+            return False
+        runtime = os.lstat(target / WORK_CLAUDE_RUNTIME)
+        return (
+            stat.S_ISDIR(runtime.st_mode)
+            and runtime.st_uid == agent_uid
+            and all(
+                _stub_entry(os.lstat(target / entry), kind, _STUB_OWNER, WORK_GIT_ENTRY_MODE[kind])
+                and (kind != "dir" or not os.listdir(target / entry))
+                for entry, kind in WORK_CLAUDE_STUB.items()
+            )
         )
     except (FileNotFoundError, NotADirectoryError, ApplyError):
         return False
@@ -1065,6 +1139,11 @@ class SystemOperations:
                     _ensure_dir(action.target, plan.manifest.user, 0o750)  # the agent's own data
                 elif action.target == f"{folder}/work/{WORK_GIT}":
                     _git_stub(action.target)
+                elif action.target == f"{folder}/work/{WORK_CLAUDE}":
+                    import pwd
+
+                    account = pwd.getpwnam(plan.manifest.user)
+                    _claude_stub(action.target, (account.pw_uid, account.pw_gid))
                 else:
                     _ensure_dir(action.target, "root")
             elif action.kind == "file" and action.target in generated:
@@ -1332,6 +1411,8 @@ trust.chmod(0o600)
                 raise ApplyError(f"agent {sub}/ ownership or mode mismatch")
         if not _git_stub_matches(f"{self._folder(plan)}/work/{WORK_GIT}"):
             raise ApplyError(f"work/{WORK_GIT} is not root's stub")
+        if not _claude_stub_matches(f"{self._folder(plan)}/work/{WORK_CLAUDE}", account.pw_uid):
+            raise ApplyError(f"work/{WORK_CLAUDE} is not root's stub")
         for action in plan.actions:
             if action.kind == "service-user":
                 service = pwd.getpwnam(action.target)

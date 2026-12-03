@@ -58,6 +58,10 @@ from kd.manifest import (
 )
 from kd.policy import (
     HOME_ROOT,
+    WORK_CLAUDE,
+    WORK_CLAUDE_MODE,
+    WORK_CLAUDE_RUNTIME,
+    WORK_CLAUDE_STUB,
     WORK_GIT,
     WORK_GIT_STUB,
     WORK_GIT_STUB_MODE,
@@ -848,6 +852,7 @@ def _agent_paths(folder: str) -> tuple[tuple[str, str], ...]:
         (f"{folder}/work", "dir"),
         *((f"{folder}/work/{item}", "file") for item in WORK_PLACEHOLDERS),
         (f"{folder}/work/{WORK_GIT}", "dir"),
+        (f"{folder}/work/{WORK_CLAUDE}", "dir"),
     )
 
 
@@ -1211,6 +1216,12 @@ def _assemble(
         f"{folder}/work/{WORK_GIT}",
         f"root:root {WORK_GIT_STUB_MODE:04o}, only empty {', '.join(WORK_GIT_STUB)}: the sandbox's denied paths always"
         " exist (no repository for git)",
+    )
+    plan.add(
+        "dir",
+        f"{folder}/work/{WORK_CLAUDE}",
+        f"root:root {WORK_CLAUDE_MODE:04o}, only empty {', '.join(WORK_CLAUDE_STUB)} and {mine} {WORK_CLAUDE_RUNTIME}:"
+        " the sandbox's denied paths always exist (no project settings)",
     )
 
     for link, target, present in facts.links:

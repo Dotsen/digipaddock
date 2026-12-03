@@ -373,6 +373,16 @@ def test_work_git_is_roots_stub(host: Host) -> None:
     )
 
 
+def test_work_claude_is_roots_stub(host: Host) -> None:
+    """KD-9562: the paths the sandbox denies in work/.claude always exist; the agent keeps its write log."""
+    text = render_plan(host.plan())
+    assert (
+        "dir /srv/digipaddock-agents/boss/work/.claude: root:root 0755, only empty agents, commands, hooks,"
+        " launch.json, loop.md, output-styles, routines, scheduled_tasks.json, settings.json, settings.local.json,"
+        " skills, workflows and digi-boss:digi-boss .cc-writes: the sandbox's denied paths always exist" in text
+    )
+
+
 def test_analyst_plan_installs_repo_read_without_a_guard(host: Host) -> None:
     # setup script, kd-repo link and the checkouts ACL; no capability sudoers, no guard hook, no git.
     text = render_plan(host.plan("analyst"))

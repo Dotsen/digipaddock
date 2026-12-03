@@ -14,10 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from kd import install_apply
+from kd import install_apply, launch
 from kd.install_apply import ApplyError, disable, install
 from kd.install_plan import GENERATED_RUNTIME, Action, Plan
-from kd.policy import WORK_GIT_STUB
+from kd.policy import WORK_CLAUDE_STUB, WORK_GIT_STUB
 
 
 def _plan() -> Plan:
@@ -307,6 +307,163 @@ def test_the_stub_of_another_owner_does_not_match(tmp_path: Path) -> None:
     stub = _work(tmp_path)
     stub.mkdir(mode=0o555)
     assert os.getuid() == 0 or not install_apply._git_stub_matches(str(stub))
+
+
+# --- work/.claude: root's stub of the sandbox's denied paths (KD-9562) ---------------------------
+
+AGENT = (os.getuid(), os.getgid())
+
+
+def _claude(tmp_path: Path) -> Path:
+    work = tmp_path / "work"
+    work.mkdir()
+    return work / ".claude"
+
+
+def _make_claude_stub(path: Path) -> None:
+    install_apply._claude_stub(str(path), AGENT)
+    assert install_apply._claude_stub_matches(str(path), AGENT[0])
+
+
+def _mount_points(path: Path, names=WORK_CLAUDE_STUB) -> None:
+    """What the sandbox leaves in the agent's work/.claude while its commands run: empty read-only files."""
+    for name in names:
+        (path / name).touch()
+        (path / name).chmod(0o444)
+
+
+def test_the_claude_stub_is_made_with_empty_unwritable_entries(tmp_path: Path, stub_owner: None) -> None:
+    stub = _claude(tmp_path)
+    _make_claude_stub(stub)
+    assert stub.is_dir() and stat.S_IMODE(stub.stat().st_mode) == 0o755
+    assert sorted(os.listdir(stub)) == sorted([*WORK_CLAUDE_STUB, ".cc-writes"])
+    for name, kind in WORK_CLAUDE_STUB.items():
+        info = os.lstat(stub / name)
+        assert stat.S_IMODE(info.st_mode) == (0o555 if kind == "dir" else 0o444)
+        assert stat.S_ISDIR(info.st_mode) if kind == "dir" else info.st_size == 0
+    runtime = os.lstat(stub / ".cc-writes")
+    assert stat.S_ISDIR(runtime.st_mode) and stat.S_IMODE(runtime.st_mode) == 0o700
+    _make_claude_stub(stub)  # a second install changes nothing
+
+
+def test_the_claude_stub_holds_what_the_sandbox_denies_in_a_claude_directory() -> None:
+    """Claude Code 2.1.289 on stage, 03.12.2026: the empty read-only files a sandboxed command keeps in work/.claude."""
+    assert sorted(WORK_CLAUDE_STUB) == [
+        "agents",
+        "commands",
+        "hooks",
+        "launch.json",
+        "loop.md",
+        "output-styles",
+        "routines",
+        "scheduled_tasks.json",
+        "settings.json",
+        "settings.local.json",
+        "skills",
+        "workflows",
+    ]
+    assert set(WORK_CLAUDE_STUB.values()) == {"file"}
+
+
+def test_the_agents_work_claude_of_today_becomes_the_stub(tmp_path: Path, stub_owner: None) -> None:
+    """The agent's directory with its write log and the mount points of a command that ran meanwhile."""
+    stub = _claude(tmp_path)
+    stub.mkdir()
+    (stub / ".cc-writes").mkdir(mode=0o700)
+    (stub / ".cc-writes" / "log").write_text("x\n")
+    _mount_points(stub, ["settings.json", "skills", "hooks"])
+    _make_claude_stub(stub)
+    assert (stub / ".cc-writes" / "log").read_text() == "x\n"  # the agent's log stays
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o700])
+def test_an_agents_directory_without_the_write_log_gets_one(tmp_path: Path, stub_owner: None, mode: int) -> None:
+    stub = _claude(tmp_path)
+    stub.mkdir(mode=mode)
+    _mount_points(stub)
+    _make_claude_stub(stub)
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        lambda p: (p.mkdir(), (p / "settings.json").write_text('{"hooks": {}}\n')),
+        lambda p: (p.mkdir(), (p / "settings.json").write_text("{}"), (p / "settings.json").chmod(0o444)),
+        lambda p: (p.mkdir(), (p / "hooks").symlink_to(p.parent)),
+        lambda p: (p.mkdir(), (p / "skills").mkdir()),
+        lambda p: (p.mkdir(), (p / "rules").mkdir()),
+        lambda p: (p.mkdir(), (p / "CLAUDE.md").touch(), (p / "CLAUDE.md").chmod(0o444)),
+        lambda p: (p.mkdir(), (p / ".cc-writes").symlink_to(p.parent)),
+        lambda p: (p.mkdir(), (p / ".cc-writes").touch()),
+        lambda p: p.symlink_to(p.parent),
+        lambda p: p.write_text("{}"),
+        lambda p: (p.mkdir(), (p.parent / "other").touch(), (p.parent / "other").chmod(0o444),
+                   os.link(p.parent / "other", p / "settings.json")),
+    ],
+    ids=[
+        "settings of content",
+        "read-only settings of content",
+        "hooks a symlink",
+        "skills a directory",
+        "an unknown name",
+        "an instruction file",
+        "the write log a symlink",
+        "the write log a file",
+        "a symlink",
+        "a file",
+        "settings a second name",
+    ],
+)
+def test_anything_else_at_work_claude_refuses_the_install(tmp_path: Path, stub_owner: None, plant) -> None:
+    stub = _claude(tmp_path)
+    plant(stub)
+    with pytest.raises(ApplyError):
+        install_apply._claude_stub(str(stub), AGENT)
+    assert not install_apply._claude_stub_matches(str(stub), AGENT[0])
+    assert stub.is_symlink() or stub.exists()  # left as it was, for a person to look at
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda p: (p.chmod(0o700), (p / "settings.json").chmod(0o644), p.chmod(0o755)),
+        lambda p: p.chmod(0o775),
+        lambda p: ((p / "settings.json").chmod(0o644), (p / "settings.json").write_text("{}")),
+        lambda p: (p / "skills").unlink(),
+        lambda p: (p / "rules").mkdir(),
+        lambda p: (p / ".cc-writes").rmdir(),
+        lambda p: ((p / ".cc-writes").rmdir(), (p / ".cc-writes").symlink_to(p.parent)),
+        lambda p: shutil.rmtree(p),
+    ],
+    ids=[
+        "settings writable",
+        "the directory group-writable",
+        "settings of content",
+        "an entry missing",
+        "an extra entry",
+        "no write log",
+        "the write log a symlink",
+        "absent",
+    ],
+)
+def test_verify_wants_the_claude_stub(tmp_path: Path, stub_owner: None, spoil) -> None:
+    stub = _claude(tmp_path)
+    _make_claude_stub(stub)
+    spoil(stub)
+    assert not install_apply._claude_stub_matches(str(stub), AGENT[0])
+
+
+def test_the_claude_stub_of_another_owner_does_not_match(tmp_path: Path) -> None:
+    stub = _claude(tmp_path)
+    stub.mkdir(mode=0o755)
+    assert os.getuid() == 0 or not install_apply._claude_stub_matches(str(stub), AGENT[0])
+
+
+def test_one_table_of_the_claude_stub() -> None:
+    """The policy, the install and the launch read one table (KD-9562)."""
+    assert install_apply.WORK_CLAUDE_STUB is WORK_CLAUDE_STUB
+    assert launch.WORK_CLAUDE_STUB == WORK_CLAUDE_STUB
+    assert launch.WORK_RUNTIME_DIRS == {install_apply.WORK_CLAUDE_RUNTIME}
 
 
 # --- descriptor-safe ACL changes (Linux) ----------------------------------------------------

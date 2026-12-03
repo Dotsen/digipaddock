@@ -201,6 +201,31 @@ WORK_GIT_STUB_MODE = 0o555
 # refs. Each new Claude Code version is probed with a sandboxed command before agents get it (docs/install.md).
 WORK_GIT_STUB = {"hooks": "dir", "config": "file", "config.lock": "file", "config.worktree": "file"}
 WORK_GIT_ENTRY_MODE = {"dir": 0o555, "file": 0o444}
+# Claude Code (2.1.289) denies writing these in its cwd's .claude; the install keeps work/.claude root's (0755) with
+# each of them root's, empty and unwritable (WORK_GIT_ENTRY_MODE), for the same race as at work/.git (KD-9562): a
+# denied path that does not exist gets a temporary mount point for each command, which a parallel command of the same
+# agent mounts and finds removed. A file is the shape the sandbox itself puts there; it loads nothing. The agent keeps
+# WORK_CLAUDE_RUNTIME, Claude Code's sandbox write log, which it can no longer make in root's directory itself.
+WORK_CLAUDE = ".claude"
+WORK_CLAUDE_MODE = 0o755
+WORK_CLAUDE_STUB = {
+    name: "file"
+    for name in (
+        "agents",
+        "commands",
+        "hooks",
+        "launch.json",
+        "loop.md",
+        "output-styles",
+        "routines",
+        "scheduled_tasks.json",
+        "settings.json",
+        "settings.local.json",
+        "skills",
+        "workflows",
+    )
+}
+WORK_CLAUDE_RUNTIME = ".cc-writes"
 # A folder's CLAUDE.md under work/: a developer's clones (work/<Repo>/…) keep their tracked CLAUDE.md editable for a
 # pull request, so the holder of git.develop is denied it in its temp folder only, which holds no clone.
 WORK_INSTRUCTIONS = "work/**/CLAUDE.md"

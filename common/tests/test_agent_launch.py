@@ -36,7 +36,7 @@ from kd.launch import (
     render_plan,
 )
 from kd.manifest import load_manifest
-from kd.policy import SCHEMA_VERSION, WORK_GIT_STUB, compile_policy, render_policy
+from kd.policy import SCHEMA_VERSION, WORK_CLAUDE_STUB, WORK_GIT_STUB, compile_policy, render_policy
 from kd.registry import load_registry, read_json_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -438,6 +438,52 @@ FS_REFUSALS = [
         _put(WORK_CLAUDE, Node("dir", 0, 0o775)),
         ".claude must",
     ),
+    # KD-9562: root's work/.claude holds only the empty stub entries and the agent's write log
+    (
+        "work .claude root's stub with an unknown file",
+        lambda fs: (_claude_stub(fs), _put(f"{WORK_CLAUDE}/CLAUDE.md", Node("file", 0, 0o444))(fs)),
+        ".claude must be root's stub",
+    ),
+    (
+        "work .claude root's stub with a rules directory",
+        lambda fs: (_claude_stub(fs), _put(f"{WORK_CLAUDE}/rules", Node("dir", 0, 0o555))(fs)),
+        ".claude must be root's stub",
+    ),
+    (
+        "work .claude root's stub with settings of content",
+        lambda fs: (_claude_stub(fs), fs.data.__setitem__(f"{WORK_CLAUDE}/settings.json", b'{"hooks": {}}')),
+        ".claude must be root's stub",
+    ),
+    (
+        "work .claude root's stub with the agent's settings",
+        lambda fs: (_claude_stub(fs), _put(f"{WORK_CLAUDE}/settings.json", Node("file", AGENT_UID, 0o444))(fs)),
+        ".claude must be root's stub",
+    ),
+    (
+        "work .claude root's stub with writable settings",
+        lambda fs: (_claude_stub(fs), _put(f"{WORK_CLAUDE}/settings.local.json", ROOT_FILE)(fs)),
+        ".claude must be root's stub",
+    ),
+    (
+        "work .claude root's stub with hooks a symlink",
+        lambda fs: (_claude_stub(fs), _put(f"{WORK_CLAUDE}/hooks", Node("link", 0, 0o777))(fs)),
+        ".claude must be root's stub",
+    ),
+    (
+        "work .claude root's stub with skills a directory",
+        lambda fs: (_claude_stub(fs), _put(f"{WORK_CLAUDE}/skills", Node("dir", 0, 0o555))(fs)),
+        ".claude must be root's stub",
+    ),
+    (
+        "work .claude root's stub with the write log a symlink",
+        lambda fs: (_claude_stub(fs), _put(f"{WORK_CLAUDE}/.cc-writes", Node("link", AGENT_UID, 0o777))(fs)),
+        ".claude must be root's stub",
+    ),
+    (
+        "work .claude root's stub with the write log another user's",
+        lambda fs: (_claude_stub(fs), _put(f"{WORK_CLAUDE}/.cc-writes", Node("dir", 4242, 0o700))(fs)),
+        ".claude must be root's stub",
+    ),
     (
         "work .mcp.json the agent's",
         _put(WORK_MCP, AGENT_FILE),
@@ -589,6 +635,15 @@ def test_work_git_may_be_the_stub_or_the_sandbox_mount_point(policies, registry,
     assert _plan("boss", b"", registry, fs=fs).model == "sonnet"
 
 
+def _claude_stub(fs: FakeFS, names=None, *, with_log: bool = True) -> None:
+    """Root's work/.claude as the install leaves it (KD-9562)."""
+    _put(WORK_CLAUDE, Node("dir", 0, 0o755))(fs)
+    for name in WORK_CLAUDE_STUB if names is None else names:
+        _put(f"{WORK_CLAUDE}/{name}", Node(WORK_CLAUDE_STUB[name], 0, 0o444))(fs)
+    if with_log:
+        _put(f"{WORK_CLAUDE}/.cc-writes", Node("dir", AGENT_UID, 0o700))(fs)
+
+
 def _full_stub(fs: FakeFS) -> None:
     _put(WORK_GIT, Node("dir", 0, 0o555))(fs)
     for name, kind in launch.WORK_GIT_STUB.items():
@@ -604,6 +659,17 @@ def test_work_git_may_be_the_stub_with_the_entries_the_sandbox_denies(policies, 
 
 def test_the_launch_knows_the_stub_of_the_policy():
     assert launch.WORK_GIT_STUB == WORK_GIT_STUB
+    assert launch.WORK_CLAUDE_STUB == WORK_CLAUDE_STUB
+
+
+@pytest.mark.parametrize("entries", ["all", "none", "some"])
+@pytest.mark.parametrize("with_log", [False, True])
+def test_work_claude_may_be_roots_stub(policies, registry, entries, with_log):
+    """KD-9562: the install's root work/.claude with its empty unwritable entries and the agent's write log."""
+    fs = installed("boss", render_policy(policies["boss"]))
+    names = {"all": list(WORK_CLAUDE_STUB), "none": [], "some": ["settings.json", "hooks"]}[entries]
+    _claude_stub(fs, names, with_log=with_log)
+    assert _plan("boss", b"", registry, fs=fs).model == "sonnet"
 
 
 def test_clones_below_work_are_no_repository_at_its_top(policies, registry):
