@@ -220,8 +220,9 @@ is off; root never runs the vendor's install script):
    sandboxed Bash command of an agent: the sandbox denies writing entries inside the root stubs `work/.git` and
    `work/.claude`, and a denied entry a stub lacks fails every command (`bwrap: Can't create file at
    …/work/.git/…` or `…/work/.claude/…`) — add it to `WORK_GIT_STUB` or `WORK_CLAUDE_STUB` in
-   `common/kd/policy.py`. Then run a few dozen sandboxed commands of one agent at once: none may fail with
-   `bwrap: Can't find source path`. Then start eight sessions of one agent at once, each running sandboxed
+   `common/kd/policy.py`. Then run a few dozen sandboxed commands of one agent at once (`claude parallel-probe`):
+   none may fail with `bwrap: Can't find source path`. Such a failure names a denied path that has no stub yet —
+   inside `work/.git` or `work/.claude`, or a dotfile at the top of `work/` (`WORK_DOTFILE_STUB`). Then start eight sessions of one agent at once, each running sandboxed
    commands, and end one of them: the other seven go on with no error about a missing settings file — the
    factory's component step `claude parallel-probe` does it with the developer's sessions (`claude_setup.sh
    parallel-probe <agent>` as root, `common/kd/claude_parallel_probe.py`; a line per session and the verdict, exit 1

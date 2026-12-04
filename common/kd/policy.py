@@ -226,6 +226,29 @@ WORK_CLAUDE_STUB = {
     )
 }
 WORK_CLAUDE_RUNTIME = ".cc-writes"
+# The same race at work/'s top (KD-9587): Claude Code (2.1.289) denies writing these dotfiles and dot-directories of its
+# cwd and keeps an empty read-only file for each missing one while a command runs ("bwrap: Can't find source path
+# work/.mcp.json" in 2 of 7 parallel sessions, 04.12.2026). The install keeps each as root's unwritable file of this
+# content: empty, the shape the sandbox itself puts there, and for .mcp.json the project MCP config of no server.
+WORK_DOTFILE_STUB = {
+    **dict.fromkeys(
+        (
+            ".bash_profile",
+            ".bashrc",
+            ".gitconfig",
+            ".gitmodules",
+            ".idea",
+            ".profile",
+            ".ripgreprc",
+            ".vscode",
+            ".zprofile",
+            ".zshrc",
+        ),
+        b"",
+    ),
+    ".mcp.json": b'{"mcpServers": {}}\n',
+}
+WORK_DOTFILE_STUB_MODE = 0o444
 # A folder's CLAUDE.md under work/: a developer's clones (work/<Repo>/…) keep their tracked CLAUDE.md editable for a
 # pull request, so the holder of git.develop is denied it in its temp folder only, which holds no clone.
 WORK_INSTRUCTIONS = "work/**/CLAUDE.md"

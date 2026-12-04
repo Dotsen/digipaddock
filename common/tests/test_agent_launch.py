@@ -600,6 +600,16 @@ def test_root_owned_project_config_in_work_is_accepted(policies, registry):
     assert _plan("boss", b"", registry, fs=fs).model == "sonnet"
 
 
+def test_the_installs_mcp_stub_in_work_is_accepted(policies, registry):
+    """KD-9587: root's unwritable work/.mcp.json of no MCP server, as the install keeps it."""
+    from kd.policy import WORK_DOTFILE_STUB, WORK_DOTFILE_STUB_MODE
+
+    fs = installed("boss", render_policy(policies["boss"]))
+    _put(WORK_MCP, Node("file", 0, WORK_DOTFILE_STUB_MODE))(fs)
+    fs.data[WORK_MCP] = WORK_DOTFILE_STUB[".mcp.json"]
+    assert _plan("boss", b"", registry, fs=fs).model == "sonnet"
+
+
 @pytest.mark.parametrize("with_log", [False, True])
 def test_claude_code_runtime_dir_in_work_is_accepted(policies, registry, with_log):
     """Claude Code creates work/.claude/.cc-writes itself on the first session."""

@@ -62,6 +62,8 @@ from kd.policy import (
     WORK_CLAUDE_MODE,
     WORK_CLAUDE_RUNTIME,
     WORK_CLAUDE_STUB,
+    WORK_DOTFILE_STUB,
+    WORK_DOTFILE_STUB_MODE,
     WORK_GIT,
     WORK_GIT_STUB,
     WORK_GIT_STUB_MODE,
@@ -850,7 +852,7 @@ def _agent_paths(folder: str) -> tuple[tuple[str, str], ...]:
         (f"{folder}/playbooks/spec", "dir"),
         (f"{folder}/playbooks/skill", "dir"),
         (f"{folder}/work", "dir"),
-        *((f"{folder}/work/{item}", "file") for item in WORK_PLACEHOLDERS),
+        *((f"{folder}/work/{item}", "file") for item in (*WORK_PLACEHOLDERS, *WORK_DOTFILE_STUB)),
         (f"{folder}/work/{WORK_GIT}", "dir"),
         (f"{folder}/work/{WORK_CLAUDE}", "dir"),
     )
@@ -1211,6 +1213,9 @@ def _assemble(
     for item in WORK_PLACEHOLDERS:
         text = placeholder if item == "CLAUDE.md" else ""
         plan.file(f"{folder}/work/{item}", "root:root", "0644", text.encode("utf-8"))
+    # the sandbox's denied paths at work/'s top always exist (KD-9587); the agent's empty mount point gives way
+    for item, content in WORK_DOTFILE_STUB.items():
+        plan.file(f"{folder}/work/{item}", "root:root", f"{WORK_DOTFILE_STUB_MODE:04o}", content)
     plan.add(
         "dir",
         f"{folder}/work/{WORK_GIT}",

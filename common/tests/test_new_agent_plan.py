@@ -383,6 +383,31 @@ def test_work_claude_is_roots_stub(host: Host) -> None:
     )
 
 
+def test_works_dotfiles_are_roots_stubs(host: Host) -> None:
+    """KD-9587: the dotfiles the sandbox denies at work/'s top always exist as root's unwritable files; .mcp.json names
+    no MCP server."""
+    plan = host.plan()
+    files = {item.path: item for item in plan.files}
+    work = f"{AGENTS_ROOT}/boss/work"
+    stubs = {path.rsplit("/", 1)[1]: item for path, item in files.items() if path.startswith(f"{work}/.")}
+    assert sorted(stubs) == [
+        ".bash_profile",
+        ".bashrc",
+        ".gitconfig",
+        ".gitmodules",
+        ".idea",
+        ".mcp.json",
+        ".profile",
+        ".ripgreprc",
+        ".vscode",
+        ".zprofile",
+        ".zshrc",
+    ]
+    assert {(item.owner, item.mode) for item in stubs.values()} == {("root:root", "0444")}
+    assert json.loads(stubs.pop(".mcp.json").content) == {"mcpServers": {}}
+    assert {item.content for item in stubs.values()} == {b""}
+
+
 def test_analyst_plan_installs_repo_read_without_a_guard(host: Host) -> None:
     # setup script, kd-repo link and the checkouts ACL; no capability sudoers, no guard hook, no git.
     text = render_plan(host.plan("analyst"))
@@ -1076,6 +1101,7 @@ CONFLICTS = [
     ("home-is-file", lambda h: _write(h.at("/home/digi-boss"), ""), "/home/digi-boss is not a directory"),
     ("path-entry", lambda h: _write(h.at("/usr/local/bin/kd-nudge"), ""), "/usr/local/bin/kd-nudge exists and is not the link"),
     ("work-is-file", lambda h: _write(h.at(f"{AGENTS_ROOT}/boss/work"), ""), "work is a file"),
+    ("work-vscode-is-dir", lambda h: h.at(f"{AGENTS_ROOT}/boss/work/.vscode").mkdir(parents=True), ".vscode is a dir"),
     ("settings-is-dir", lambda h: h.at(f"{AGENTS_ROOT}/boss/.claude/settings.json").mkdir(parents=True), "settings.json is a dir"),
     ("policy-is-dir", lambda h: h.at(f"{AGENTS_ROOT}/boss/.claude/policy.json").mkdir(parents=True), "policy.json is a dir"),
     ("registry-is-dir", lambda h: (_delete(AGENTS_JSON)(h), h.at(AGENTS_JSON).mkdir()), "is a dir, not a regular file"),
