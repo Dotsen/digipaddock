@@ -98,10 +98,16 @@ class Process:
 
 class Host:
     """Starts the fake sessions: session 0 runs one command; the others one before session 0 ended and the rest
-    after (``after`` overrides the commands of a session after it)."""
+    after (``after`` overrides the commands of a session after it). Session 0 ends its turn only once the probe
+    has read the first command of every other session, so that command is never taken in after session 0 ended."""
 
     def __init__(self, after=None, hang=()):
         self.processes, self.after, self.hang, self.stopped = [], after or {}, hang, []
+        self.before = {
+            index: threading.Event()
+            for index in range(1, probe.SESSIONS)
+            if index not in hang
+        }
 
     def start(self, line):
         index = len(self.processes)
@@ -115,12 +121,15 @@ class Host:
 
     def _first(self, process):
         yield from _command(1)
+        for read in self.before.values():
+            read.wait(5)
         yield RESULT
 
     def _rest(self, index, process):
         if index in self.hang:
             return
         yield from _command(1)
+        self.before[index].set()  # resumed: the probe has taken in the first command
         self.processes[0].exited.wait(5)
         time.sleep(0.2)  # session 0's end is taken in before the next result comes
         for n, (output, error) in enumerate(
