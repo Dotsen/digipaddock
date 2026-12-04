@@ -37,6 +37,9 @@
           "report": {"run": ["common/install/card_cleanup_setup.sh", "report"]},
           "other": {"run": ["common/install/card_cleanup_setup.sh", "other"]}
         },
+        "claude": {
+          "parallel-probe": {"run": ["common/install/claude_setup.sh", "parallel-probe", "dev"]}
+        },
         "session-host": {
           "check": {"run": ["common/install/session_host_setup.sh", "check"]},
           "restart": {"run": ["systemctl", "restart", "digipaddock-session-host.service"],

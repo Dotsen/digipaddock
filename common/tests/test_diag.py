@@ -66,11 +66,12 @@ def test_repository_catalog_loads():
     from pathlib import Path
 
     catalog = diag.load_catalog(Path(diag.__file__).resolve().parents[1] / "coordination" / "diagnostics.json")
-    assert {"hindsight-api", "hindsight-worker", "cabinet-push"} <= set(catalog.targets)
+    assert {"hindsight-api", "hindsight-worker", "cabinet-push", "agents-down"} <= set(catalog.targets)
     from kd.cabinet import diag_api
 
     queries = [t.query for t in catalog.targets.values() if t.op == "cabinet-query"]
-    assert queries and set(queries) <= set(diag_api.QUERIES)  # every catalog query is one the cabinet runs
+    # every catalog query is one the cabinet runs
+    assert queries and set(queries) <= set(diag_api.QUERIES) | set(diag_api.SPAN_QUERIES)
 
 
 def test_catalog_loads_a_cabinet_query(tmp_path):
@@ -366,3 +367,106 @@ def test_probe_has_one_deadline_for_a_server_that_trickles(tmp_path):
         assert time.monotonic() - started < 1.2 and (found.status, found.category) == (None, "timeout")
     finally:
         server.close()
+
+
+# --- agents-down: kd-alert's dry run without root (KD-9581) ---------------------------------------------------
+
+SPAN_TARGETS = {**QUERY_TARGETS, "agents-down": {"op": "cabinet-query", "query": "agents-down", "area": "dev"}}
+START = 1_796_258_000  # 2026-12-03T00:33:20Z
+
+
+def _alarm_turns():
+    """Both agents fail every five minutes for two hours, then a clean turn each (kd-alert's dry run test)."""
+    from kd.agents_alarm import iso
+
+    turns = []
+    for at in range(START + 300, START + 7200, 300):
+        turns += [{"agent": "dev", "at": iso(at), "error": "bwrap"},
+                  {"agent": "analyst", "at": iso(at + 10), "error": "exit 1"}]
+    return turns + [{"agent": agent, "at": iso(START + 7500), "error": ""} for agent in ("dev", "analyst")]
+
+
+@pytest.fixture
+def journal(monkeypatch):
+    """The cabinet's agents.turns as the replay reads it: the turns given, and the spans asked."""
+    from kd.cabinet import diag_api
+
+    asked = []
+
+    def turns(store, since, until):
+        asked.append((since, until))
+        return _alarm_turns()
+
+    monkeypatch.setattr(diag_api.agent_turns, "turns", turns)
+    return asked
+
+
+def test_agents_down_replays_the_alarm_over_a_span_and_records_only_the_count(env, tmp_path, journal):
+    card = env.card()
+    events = env.store._conn.execute("SELECT COUNT(seq) FROM events").fetchone()[0]
+    code, out, err = run(env, tmp_path, ["check", "agents-down", "--card", card.id,
+                                         "--from", "2026-12-03T03:33+03:00", "--to", "2026-12-03T06:00+03:00"],
+                         catalog=_catalog(tmp_path, SPAN_TARGETS))
+    assert (code, err) == (0, "")
+    head, *rows = out.splitlines()
+    assert head == "diag agents-down: 4 rows at 2026-10-14T10:00:00Z (checked by kd-diag for @dev)"
+    assert rows == [
+        "down\t2026-12-03T03:44+03:00\tagents=@analyst — exit 1 ×2; @dev — bwrap ×2",
+        "again\t2026-12-03T04:44+03:00\tagents=@analyst — exit 1 ×6; @dev — bwrap ×6",
+        "up\t2026-12-03T05:39+03:00\tagents=-",
+        "span\t2026-12-03T03:33+03:00..2026-12-03T06:00+03:00\tturns=48 moments=3",
+    ]
+    assert journal == [("2026-12-03T00:03:00Z", "2026-12-03T03:00:01Z")]  # from the rule's window before the span
+    (message,) = _diagnostics(env, card.id)
+    assert message["payload"]["diag"]["rows"] == 4
+    # nothing but the diagnostic: no incident, no notice, no state
+    kinds = {row[0] for row in env.store._conn.execute("SELECT kind FROM events WHERE seq>?", (events,))}
+    assert "diag.recorded" in kinds and not any(k.split(".")[0] in ("incident", "notice", "state") for k in kinds)
+
+
+def test_agents_down_and_kd_alert_say_the_same(env, tmp_path, journal, kd_alert, monkeypatch):
+    monkeypatch.setattr(kd_alert, "render", lambda key, params: f"{key.rsplit('.', 1)[1]} {params['agents']}")
+
+    class Turns:
+        def __call__(self, request):
+            return {"turns": _alarm_turns()}
+
+    kd_out = io.StringIO()
+    kd_alert.dry_run("2026-12-03T03:33+03:00", "2026-12-03T06:00+03:00", Turns(), kd_out, "stage")
+    code, out, _ = run(env, tmp_path, ["check", "agents-down", "--card", env.card().id,
+                                       "--from", "2026-12-03T03:33+03:00", "--to", "2026-12-03T06:00+03:00"],
+                       catalog=_catalog(tmp_path, SPAN_TARGETS))
+    said = [line.split(" ", 1)[0] for line in kd_out.getvalue().splitlines()[:-1]]
+    assert code == 0 and said == [row.split("\t")[1] for row in out.splitlines()[1:-1]]
+
+
+@pytest.mark.parametrize("argv, error", [
+    (["--from", "2026-12-03T03:31+03:00"], "--from and --to together"),
+    (["--from", "2026-12-03T03:31", "--to", "2026-12-03T12:10"], "--from and --to together"),
+    (["--from", "вчера", "--to", "сегодня"], "--from and --to together"),
+    ([], "agents-down: needs a span"),
+    (["--from", "2026-12-03T12:10+03:00", "--to", "2026-12-03T03:31+03:00"], "span.to is after span.from"),
+    (["--from", "2026-12-01T00:00Z", "--to", "2026-12-04T00:01Z"], "at most 72 h"),
+], ids=["one-end", "no-zone", "words", "no-span", "backwards", "too-long"])
+def test_agents_down_needs_a_span_of_two_moments_with_a_zone(env, tmp_path, journal, argv, error):
+    card = env.card()
+    code, out, err = run(env, tmp_path, ["check", "agents-down", "--card", card.id, *argv],
+                         catalog=_catalog(tmp_path, SPAN_TARGETS))
+    assert (code, out, journal) == (2, "", []) and error in err
+
+
+def test_only_a_span_query_takes_a_span(env, tmp_path, journal):
+    span = ["--from", "2026-12-03T03:31+03:00", "--to", "2026-12-03T12:10+03:00"]
+    for target, error in (("cabinet-push", "push: takes no span"),
+                          ("hindsight-api", "hindsight-api takes no --from/--to")):
+        code, out, err = run(env, tmp_path, ["check", target, "--card", env.card().id, *span],
+                             catalog=_catalog(tmp_path, SPAN_TARGETS))
+        assert (code, out) == (2, "") and error in err
+
+
+def test_agents_down_needs_the_cards_assignee(env, tmp_path, journal):
+    card = env.card(assignee="@sysadmin")
+    code, out, err = run(env, tmp_path, ["check", "agents-down", "--card", card.id,
+                                         "--from", "2026-12-03T03:31+03:00", "--to", "2026-12-03T12:10+03:00"],
+                         catalog=_catalog(tmp_path, SPAN_TARGETS))
+    assert (code, out, journal) == (2, "", []) and "not your approved card" in err

@@ -9,16 +9,19 @@ executor's only, and only for the card's single assignee while the card is in To
 ``diag.query`` runs one of the cabinet's own read-only queries (``QUERIES``) for the same caller and
 card: fixed SQL, rows as ``section<TAB>object<TAB>key=value …`` lines, with no secret in them — a push
 subscription shows its endpoint's host only, never the endpoint, its keys or a notification's body. The
-executor prints the lines to the agent and records only their count in the thread (``rows``).
+executor prints the lines to the agent and records only their count in the thread (``rows``). A span query
+(``SPAN_QUERIES``) reads a span the caller names, ``span {from, to}``, and nothing else: ``agents-down`` is
+``kd-alert --agents-down`` without root (KD-9581).
 """
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlsplit
 
-from kd import agents, ids
-from kd.cabinet import api, store, users as people
+from kd import agents, agents_alarm as alarm, ids
+from kd.cabinet import agent_turns, api, store, users as people
 
 AUTHOR = "system:diag"
 APPROVED = ("To Do", "In Progress")
@@ -37,6 +40,9 @@ LAST = 40  # the newest notifications and deliveries a push query shows
 VALUE_MAX = 60
 RECORD_FIELDS = frozenset({"op", "card", "agent", "target", "probe", "key", "area", "outcome", "at", "reuse_s"})
 QUERY_FIELDS = frozenset({"op", "card", "agent", "query"})
+MOMENT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)")
+SPAN_MAX_H = 72  # a replay reads the journal of the span and the rule's window before it
+LINE_MAX = 400
 
 
 def _invalid(message):
@@ -219,18 +225,51 @@ def _push(conn) -> list:
     return lines
 
 
+def _moment(value, name):
+    """An ISO moment with its zone (``Z`` or an offset) → (epoch, its zone)."""
+    if not isinstance(value, str) or not MOMENT.fullmatch(value):
+        raise _invalid(f"span.{name} is an ISO moment with its zone: 2026-12-03T00:31Z or an offset")
+    found = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return found.timestamp(), found.tzinfo
+
+
+def _agents_down(store, span) -> list:
+    """kd-alert's dry run over ``span`` (KD-9581): the rule of the agents that do not work (kd.agents_alarm) minute by
+    minute, from the cabinet's own journal; nothing is sent, opened or recorded. Lines: each moment the alarm would
+    start (``down``), repeat (``again``) or end (``up``) in the span's zone with the agents down then, and the count
+    of turns read."""
+    if not isinstance(span, dict) or set(span) != {"from", "to"}:
+        raise _invalid("agents-down needs span {from, to}")
+    (first, zone), (last, _) = _moment(span["from"], "from"), _moment(span["to"], "to")
+    if not 0 <= last - first <= SPAN_MAX_H * 3600:
+        raise _invalid(f"span.to is after span.from, at most {SPAN_MAX_H} h")
+    turns = agent_turns.turns(store, alarm.iso(first - alarm.WINDOW), alarm.iso(last + 1))
+    lines = []
+    for now, what, down in alarm.replay(turns, first, last):
+        at = datetime.fromtimestamp(now, timezone.utc).astimezone(zone).isoformat(timespec="minutes")
+        found = re.sub(r"[\x00-\x1f\x7f]+", " ", alarm.line(down))[:LINE_MAX] or "-"
+        lines.append(f"{what}\t{at}\tagents={found}")
+    lines.append(f"span\t{span['from']}..{span['to']}\tturns={len(turns)} moments={len(lines)}")
+    return lines
+
+
 QUERIES = {"push": _push}
+SPAN_QUERIES = {"agents-down": _agents_down}  # the queries that read a span the caller names
 
 
 def _query(ctx, principal, request):
-    if set(request) != QUERY_FIELDS:
-        raise _invalid(f"diag.query takes exactly {sorted(QUERY_FIELDS - {'op'})}")
+    if not QUERY_FIELDS <= set(request) <= QUERY_FIELDS | {"span"}:
+        raise _invalid(f"diag.query takes exactly {sorted(QUERY_FIELDS - {'op'})} and, for a span query, span")
     card_id = _text(request["card"], CARD, "card")
     agent = _agent(ctx, request["agent"])
     name = _text(request["query"], NAME, "query")
-    if name not in QUERIES:
-        raise _invalid(f"unknown query; known: {sorted(QUERIES)}")
+    if name not in QUERIES and name not in SPAN_QUERIES:
+        raise _invalid(f"unknown query; known: {sorted({**QUERIES, **SPAN_QUERIES})}")
+    if (name in SPAN_QUERIES) != ("span" in request):
+        raise _invalid(f"{name}: " + ("needs a span" if name in SPAN_QUERIES else "takes no span"))
     _approved(ctx, card_id, agent)
+    if name in SPAN_QUERIES:
+        return {"lines": SPAN_QUERIES[name](ctx.store, request["span"])}
     return {"lines": QUERIES[name](ctx.store._conn)}
 
 

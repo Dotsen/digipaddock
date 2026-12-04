@@ -95,7 +95,7 @@ def test_repo_catalog_loads():
         ("repo-attach", "install"), ("repo-attach", "check"), ("transcribe", "install"), ("transcribe", "check"),
         ("e2e-runtime", "install"), ("e2e-runtime", "check"), ("devcheck", "install"), ("devcheck", "check"),
         ("agy", "install"), ("agy", "check"), ("card-cleanup", "accumulated"), ("card-cleanup", "report"), ("card-cleanup", "other"),
-        ("session-host", "check"), ("session-host", "restart")}
+        ("session-host", "check"), ("session-host", "restart"), ("claude", "parallel-probe")}
     restart = cat.mode("session-host", "restart")
     assert restart.run == ("systemctl", "restart", "digipaddock-session-host.service") and restart.drain == "all"
     assert cat.mode("repo-attach", "install").check == ("agents/dev/install/repo_attach_setup.sh", "check")

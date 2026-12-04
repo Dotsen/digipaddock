@@ -4,6 +4,7 @@
   "targets": {
     "hindsight-api": {"op": "http-health", "url": "http://127.0.0.1:9077/health", "area": "sysadmin"},
     "hindsight-worker": {"op": "http-health", "url": "http://127.0.0.1:8889/health/live", "area": "sysadmin"},
-    "cabinet-push": {"op": "cabinet-query", "query": "push", "area": "dev"}
+    "cabinet-push": {"op": "cabinet-query", "query": "push", "area": "dev"},
+    "agents-down": {"op": "cabinet-query", "query": "agents-down", "area": "dev"}
   }
 }

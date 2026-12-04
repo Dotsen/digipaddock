@@ -337,7 +337,9 @@ def test_the_installer_names_the_same_place():
     assert SETUP.startswith("#!/usr/bin/env bash\n") and "set -euo pipefail" in SETUP
     assert f"\nDIR={claude_code.DIR}\n" in SETUP and "\nBIN=$DIR/claude\n" in SETUP
     assert '[ "$(id -u)" = 0 ] || { echo "root is required" >&2; exit 1; }' in SETUP
-    assert "  install|check) ;;" in SETUP
+    assert '  install|check) [ $# -eq 1 ] || { echo "$USAGE" >&2; exit 2; } ;;' in SETUP
+    # KD-9581: the parallel probe takes one agent name and checks the binary first
+    assert "  parallel-probe) [ $# -eq 2 ] && [[ $2 =~ ^[a-z][a-z0-9_-]{0,31}$ ]]" in SETUP
 
 
 def test_install_checks_the_download_before_it_replaces_the_binary():

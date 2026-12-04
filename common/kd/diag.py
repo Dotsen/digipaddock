@@ -1,6 +1,7 @@
 """kd-diag — typed diagnostic help without the owner (R31).
 
-    kd-diag check <target> --card KD-<n> [--key <key>]   probe one catalog target for your approved card
+    kd-diag check <target> --card KD-<n> [--key <key>] [--from <moment> --to <moment>]
+                                                         probe one catalog target for your approved card
     kd-diag list                                         the catalog's targets and their probes
 
 An agent whose work needs the health of a platform service (the memory API, its worker) does not ask the owner
@@ -11,6 +12,8 @@ explicit port: the status line only — no redirect is followed, no body is read
 (``refused``, ``timeout``, ``reset``, ``error``). ``cabinet-query`` names one of the cabinet's own
 read-only queries (``kd.cabinet.diag_api.QUERIES``): the cabinet runs its fixed SQL, kd-diag prints the rows
 after the result line and the thread keeps only their count; a query is never reused — each check reads anew.
+A query over a span takes ``--from``/``--to`` (ISO moments with a zone) and nothing else: ``agents-down`` replays
+kd-alert's rule of the agents that do not work over that span, sending and recording nothing (KD-9581).
 
 Only the card's single assignee may check, and only while the card is in To Do or In Progress (the owner
 approved the work). The result is a message of the card's thread (``diagnostic``, author ``system:diag``), so
@@ -45,6 +48,7 @@ NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 KEY = re.compile(r"[a-z0-9][a-z0-9._:-]{0,63}")
 CARD = ids.CARD
 PATH = re.compile(r"/[A-Za-z0-9._~/-]{0,200}")
+MOMENT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)")
 LOOPBACK = ("127.0.0.1", "::1")
 STATUS_LINE = re.compile(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: [^\r\n]*)?")
 STATUS_MAX = 1024
@@ -201,6 +205,8 @@ def parse(argv):
     check.add_argument("target")
     check.add_argument("--card", required=True)
     check.add_argument("--key")
+    check.add_argument("--from", dest="since")
+    check.add_argument("--to", dest="until")
     commands.add_parser("list", allow_abbrev=False, add_help=False)
     args = parser.parse_args(argv)
     if args.command == "check":
@@ -210,6 +216,10 @@ def parse(argv):
             raise Refused(EXIT_REFUSED, "usage: --card KD-<n>")
         if args.key is not None and not KEY.fullmatch(args.key):
             raise Refused(EXIT_REFUSED, "usage: --key is [a-z0-9][a-z0-9._:-]{0,63}")
+        if (args.since is None) != (args.until is None) or not all(
+                MOMENT.fullmatch(value) for value in (args.since, args.until) if value is not None):
+            raise Refused(EXIT_REFUSED, "usage: --from and --to together, ISO moments with a zone"
+                                        " (2026-12-03T00:31Z or an offset)")
     return args
 
 
@@ -247,10 +257,14 @@ def _show(target, record, reused, out, lines=()) -> int:
     return 0
 
 
-def _query(client, card, agent, entry):
-    """(outcome, lines) of a cabinet query; the cabinet checks the caller and the card again."""
+def _query(client, card, agent, entry, span=None):
+    """(outcome, lines) of a cabinet query; the cabinet checks the caller and the card again, and which queries take
+    a span."""
     started = time.monotonic()
-    lines = _call(client, {"op": "diag.query", "card": card, "agent": agent, "query": entry.query})["lines"]
+    request = {"op": "diag.query", "card": card, "agent": agent, "query": entry.query}
+    if span is not None:
+        request["span"] = {"from": span[0], "to": span[1]}
+    lines = _call(client, request)["lines"]
     return {"rows": len(lines), "ms": int((time.monotonic() - started) * 1000)}, lines
 
 
@@ -259,6 +273,9 @@ def check(args, catalog: Catalog, *, caller, client, probe, now, out) -> int:
         raise Refused(EXIT_REFUSED, "no capability channel names the caller")
     agent, target, key, limits = caller[0], args.target, args.key or args.target, catalog.limits
     entry = catalog.targets.get(target)
+    span = (args.since, args.until) if args.since is not None else None
+    if span is not None and (entry is None or entry.op != QUERY):
+        raise Refused(EXIT_REFUSED, f"usage: {target} takes no --from/--to")
     reuse = 0 if entry is not None and entry.op == QUERY else limits.reuse_s  # rows are read anew every time
     found = _call(client, {"op": "diag.recent", "card": args.card, "agent": agent, "target": target, "key": key,
                            "within_s": reuse})
@@ -272,7 +289,7 @@ def check(args, catalog: Catalog, *, caller, client, probe, now, out) -> int:
         op, area, outcome = "", "", {"category": MISSING, "ms": 0}
     elif entry.op == QUERY:
         op, area = entry.op, entry.area
-        outcome, lines = _query(client, args.card, agent, entry)
+        outcome, lines = _query(client, args.card, agent, entry, span)
     else:
         result = probe(entry.url, limits.timeout_s)
         op, area = entry.op, entry.area

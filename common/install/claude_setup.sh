@@ -10,19 +10,22 @@
 #   vendor's install script never. A binary that already is the pinned build stays as it is. Then check.
 # check: $DIR a directory root:root 755, $BIN a file root:root 755 that is the pinned build (sha256); changes
 #   nothing; exit 1 with a line per problem.
+# parallel-probe <agent>: after check, eight sessions of the agent at once on this binary, one of them ending while
+#   the others run sandboxed commands (kd.claude_parallel_probe, KD-9581; docs/install.md, Claude Code update step 2);
+#   the factory's component step «claude parallel-probe». Exit 1 when a session that went on failed.
 set -euo pipefail
 REPO=/opt/digipaddock
 DIR=/opt/digipaddock-claude
 BIN=$DIR/claude
 RELEASES=https://downloads.claude.ai/claude-code-releases
-USAGE="usage: claude_setup.sh install|check"
+USAGE="usage: claude_setup.sh install|check|parallel-probe <agent>"
 
 mode=${1:-}
 case $mode in
-  install|check) ;;
+  install|check) [ $# -eq 1 ] || { echo "$USAGE" >&2; exit 2; } ;;
+  parallel-probe) [ $# -eq 2 ] && [[ $2 =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || { echo "$USAGE" >&2; exit 2; } ;;
   *) echo "$USAGE" >&2; exit 2 ;;
 esac
-[ $# -eq 1 ] || { echo "$USAGE" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "root is required" >&2; exit 1; }
 cd /
 
@@ -91,4 +94,8 @@ case $mode in
     check
     ;;
   check) check ;;
+  parallel-probe)
+    check
+    exec /usr/bin/python3 -I "$REPO/common/kd/claude_parallel_probe.py" "$2"
+    ;;
 esac

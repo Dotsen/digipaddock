@@ -222,7 +222,10 @@ is off; root never runs the vendor's install script):
    …/work/.git/…` or `…/work/.claude/…`) — add it to `WORK_GIT_STUB` or `WORK_CLAUDE_STUB` in
    `common/kd/policy.py`. Then run a few dozen sandboxed commands of one agent at once: none may fail with
    `bwrap: Can't find source path`. Then start eight sessions of one agent at once, each running sandboxed
-   commands, and end one of them: the other seven go on with no error about a missing settings file. Each session
+   commands, and end one of them: the other seven go on with no error about a missing settings file — the
+   factory's component step `claude parallel-probe` does it with the developer's sessions (`claude_setup.sh
+   parallel-probe <agent>` as root, `common/kd/claude_parallel_probe.py`; a line per session and the verdict, exit 1
+   when one failed). Each session
    keeps Claude Code's temp files in its own folder, `/tmp/kd-sessions-<uid>/<pid>-…` (`TMPDIR` and
    `CLAUDE_CODE_TMPDIR`, `common/kd/session_tmp.py`), because Claude Code puts the `--settings` JSON there in a file
    named by its hash, the same for every session of an agent. A version that no longer takes its temp folder from
