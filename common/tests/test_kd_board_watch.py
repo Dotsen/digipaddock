@@ -340,6 +340,7 @@ def test_a_day_without_still_cards_sends_nothing_and_a_failed_notice_is_retried(
 def test_a_notice_key_the_cabinet_does_not_know_yet_is_retried_without_failing_the_tick(env):
     """KD-9580 (P-973): between a release's switch and the cabinet's restart the old cabinet does not know a new
     notice key (``notify`` answers None): one journal line, the unit stays green, the next tick tries again."""
+    _owner_inbox_on(env)
     env.card("KD-1", status="Blocked")
     env.card("KD-2", status="Inbox", assignee="@owner")
     env.notify_ok = None
