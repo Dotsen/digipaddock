@@ -96,6 +96,14 @@ def test_check_proves_the_whole_path_without_network():
     assert "HF_HUB_OFFLINE=1" in TEXT.split("load_model() {", 1)[1].split("\n}", 1)[0]
 
 
+def test_check_tells_why_the_model_does_not_load():
+    """KD-9600: the check hid the executor user's load error, so a failed install said only "does not load"."""
+    body = TEXT.split("check() {", 1)[1].split("\n}", 1)[0]
+    assert 'load_model "$transcribe" 2>/dev/null' not in body
+    assert 'err=$(load_model "$transcribe" 2>&1 >/dev/null)' in body
+    assert "does not load from $MODELS offline: $(printf '%s\\n' \"$err\" | tail -n 5" in body
+
+
 def test_disable_keeps_the_user_and_the_model():
     disable = _mode("disable")
     assert "systemctl disable --now digipaddock-transcribe.socket" in disable

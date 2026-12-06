@@ -58,7 +58,11 @@ check() {
     else
       [ "$(cat "$VENV/.requirements.sha256" 2>/dev/null || true)" = "$(lock_sha)" ] \
         || problems+=("$VENV: does not match the lock $REQ (transcribe_setup.sh install)")
-      load_model "$transcribe" 2>/dev/null || problems+=("$transcribe: model $MODEL does not load from $MODELS offline")
+      local err
+      # the load error's last lines go into the reason: without them a failed install cannot be told apart
+      if ! err=$(load_model "$transcribe" 2>&1 >/dev/null); then
+        problems+=("$transcribe: model $MODEL does not load from $MODELS offline: $(printf '%s\n' "$err" | tail -n 5 | tr '\n' ' ')")
+      fi
     fi
     [ "$(stat -c '%U:%G %a' "$MODELS" 2>/dev/null || true)" = "root:$transcribe 750" ] \
       || problems+=("$MODELS: must be root:$transcribe 750")
