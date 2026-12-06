@@ -92,12 +92,15 @@ install_all() {
   if ! id "$transcribe" >/dev/null 2>&1; then
     useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$transcribe"
   fi
+  # the executor's user runs the venv's python: the factory's runner works under umask 077, set ours
+  umask 022
   if [ "$(cat "$VENV/.requirements.sha256" 2>/dev/null || true)" != "$(lock_sha)" ]; then
     rm -rf "$VENV"  # a new lock builds a fresh venv: nothing left over from the old one
     python3 -m venv "$VENV"
     "$VENV/bin/pip" install --disable-pip-version-check --no-input -q --require-hashes --only-binary=:all: -r "$REQ"
     lock_sha > "$VENV/.requirements.sha256"
   fi
+  chmod -R u=rwX,go=rX "$VENV"  # a venv an earlier run built under umask 077 too
   install -d -o root -g root -m 0755 "$(dirname "$MODELS")"
   install -d -o root -g "$transcribe" -m 0750 "$MODELS"
   if ! load_model root 2>/dev/null; then  # once, with network: huggingface.co

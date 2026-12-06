@@ -96,6 +96,15 @@ def test_check_proves_the_whole_path_without_network():
     assert "HF_HUB_OFFLINE=1" in TEXT.split("load_model() {", 1)[1].split("\n}", 1)[0]
 
 
+def test_install_leaves_the_venv_readable_for_the_executor():
+    """KD-9600: the factory's runner works under umask 077, so a venv built there was root's alone and the
+    executor's user got «Permission denied» on its python. The installer sets its own umask before building."""
+    install = TEXT.split("install_all() {", 1)[1].split("\n}", 1)[0]
+    assert install.index("umask 022") < install.index('python3 -m venv "$VENV"')
+    # the venv the failed runs left (its stamp matches the lock) is opened up too, before the model is loaded
+    assert install.index('fi\n  chmod -R u=rwX,go=rX "$VENV"') < install.index("load_model root")
+
+
 def test_check_tells_why_the_model_does_not_load():
     """KD-9600: the check hid the executor user's load error, so a failed install said only "does not load"."""
     body = TEXT.split("check() {", 1)[1].split("\n}", 1)[0]
