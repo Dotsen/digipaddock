@@ -3,7 +3,7 @@
 # Idempotent, as root. deploy_target.sh runs it from the owner's machine — as a file, not through stdin.
 # usage:
 #   target_setup.sh --check [--exec-user <user>] --stage-ip <ip> --stage-alias <alias>     — a read-only precheck; exit 1 — there are blockers
-#   target_setup.sh --gate <file> --snapshot <file> --usage <file> --conf-view <file> [--read-key '<pub>'] [--forbidden <file>] --exec-gate <file> --exec-policy <file> [--app-flag <file>] [--typed-op <file>] [--critical-units '<pattern> …'] [--exec-signers <file>] [--exec-mode observe|enforce] [--replace-signers] --alias <this server's alias> --rp-id <cabinet host> --origin https://<cabinet host> --ro-key '<pub>' --exec-key '<pub>' [--exec-user <user>] [--mysql-db <database> --mysql-tables '<table> …'] [--data-key '<pub>' --data-dbs '<database> …' [--data-hidden '<database>.<table>.<column> …']] --stage-ip <ip> --stage-alias <alias> [--timezone <IANA zone>]
+#   target_setup.sh --gate <file> --snapshot <file> --usage <file> --conf-view <file> [--read-key '<pub>'] [--forbidden <file>] --exec-gate <file> --exec-policy <file> [--app-flag <file>] [--typed-op <file>] [--critical-units '<pattern> …'] [--exec-signers <file>] [--exec-mode observe|enforce] [--replace-signers] --alias <this server's alias> --rp-id <cabinet host> --origin https://<cabinet host> --ro-key '<pub>' --exec-key '<pub>' [--exec-user <user>] [--mysql-db <database>] [--data-key '<pub>' --data-dbs '<database> …' [--data-hidden '<database>.<table>.<column> …']] [--db-grants <file>] --stage-ip <ip> --stage-alias <alias> [--timezone <IANA zone>]
 #   target_setup.sh --remove [--exec-user <user>] [--exec-key '<pub>'] --stage-ip <ip> --stage-alias <alias>   — with --exec-key the key's lines are removed by its blob too
 # deploy_target.sh passes the factory host (address and alias) from the deployment's host.json.
 set -euo pipefail
@@ -35,9 +35,14 @@ TYPED_OP=/usr/local/libexec/agent-typed-op
 COPIES_UNIT=/etc/systemd/system/agent-kd-copies
 # this server's own list of test environments — the steps the exec gate runs without the owner's signature
 TEST_ENVS=$EXEC_GATE_DIR/test-envs.json
+# the MySQL reads of agent_ro and agent_data (KD-9620): every column of their databases but the secret ones, per
+# column; the helper keeps them so, run once a minute by its timer, from its list of databases and hidden columns
+DB_GRANTS=/usr/local/libexec/agent-db-grants
+DB_GRANTS_CONF=$FORBIDDEN_DIR/db-grants.json
+DB_GRANTS_UNIT=/etc/systemd/system/agent-db-grants
 
-gate_src="" snapshot_src="" usage_src="" forbidden_src="" ro_key="" exec_key="" exec_user=root mysql_db="" mysql_tables="" mode=install
-data_key="" data_dbs="" data_hidden="" conf_view_src="" read_key=""
+gate_src="" snapshot_src="" usage_src="" forbidden_src="" ro_key="" exec_key="" exec_user=root mysql_db="" mode=install
+data_key="" data_dbs="" data_hidden="" conf_view_src="" read_key="" db_grants_src=""
 exec_gate_src="" exec_signers_src="" exec_mode="" replace_signers="" alias="" rp_id="" origin=""
 exec_policy_src="" critical_units="" critical_units_given="" app_flag_src="" test_envs_src="" typed_op_src=""
 stage_ip="" stage_alias="" timezone_name=UTC
@@ -67,10 +72,10 @@ while [ $# -gt 0 ]; do
     --exec-key) exec_key=$2; shift 2 ;;
     --exec-user) exec_user=$2; shift 2 ;;
     --mysql-db) mysql_db=$2; shift 2 ;;
-    --mysql-tables) mysql_tables=$2; shift 2 ;;
     --data-key) data_key=$2; shift 2 ;;
     --data-dbs) data_dbs=$2; shift 2 ;;
     --data-hidden) data_hidden=$2; shift 2 ;;
+    --db-grants) db_grants_src=$2; shift 2 ;;
     --stage-ip) stage_ip=$2; shift 2 ;;
     --stage-alias) stage_alias=$2; shift 2 ;;
     --timezone) timezone_name=$2; shift 2 ;;
@@ -87,9 +92,6 @@ EXEC_COMMENT=agent-exec@$stage_alias
 DATA_COMMENT=agent-data@$stage_alias  # kd-data's key, forced into agent-ro-gate --data
 READ_COMMENT=agent-read@$stage_alias  # kd-server-read's key, forced into agent-ro-gate --read
 DATA_CNF=/home/agent-ro/.my-data.cnf
-# a column whose name says it holds a secret is not granted to agent_data (passwords and their hashes, API
-# keys, tokens, cookies, salts, one-time codes); --data-hidden names the deployment's others. MySQL REGEXP, any case.
-DATA_SECRET_RE='password|passwd|pwd|secret|token|cookie|api_?key|auth_?key|priv(ate)?_?key|credential|validator|salt|(^|_)pass(_|$)|(^|_)t?otp(_|$)'
 [ "$(id -u)" = 0 ] || { echo "root is required" >&2; exit 1; }
 exec_passwd=$(getent passwd "$exec_user") || { echo "no user $exec_user" >&2; exit 1; }
 exec_home=$(printf '%s\n' "$exec_passwd" | cut -d: -f6)
@@ -209,32 +211,6 @@ exec_edit_keys() {  # the arguments of edit_keys
 }
 # --- end edit_keys
 
-# --- data_grants: stdin — "<table>|<visible columns>|<hidden columns>|." lines of one database (columns
-# separated by spaces, a leading ! — a name that is not plain); stdout — its GRANT lines for agent_data; stderr — the
-# hidden columns and the skipped tables. "|" is no whitespace for read: an empty field stays empty, so a table of
-# secrets only gets no grant at all; the "." field closes a whole line, so a "|" inside a name never shifts a field
-# into place. A table with any name outside [A-Za-z0-9_] is skipped whole.
-data_grants() {
-  local db=$1 table visible secret end cols c
-  while IFS='|' read -r table visible secret end; do
-    if ! [[ $end == . && $table =~ ^[A-Za-z0-9_]+$ && $visible =~ ^([A-Za-z0-9_]+( [A-Za-z0-9_]+)*)?$ \
-          && $secret =~ ^([A-Za-z0-9_]+( [A-Za-z0-9_]+)*)?$ ]]; then
-      echo "data.read: $db.${table#!} skipped: a name is not plain" >&2
-      continue
-    fi
-    if [ -z "$secret" ]; then
-      echo "GRANT SELECT ON \`$db\`.\`$table\` TO 'agent_data'@'localhost';"
-      continue
-    fi
-    echo "data.read: hidden $db.$table: $secret" >&2
-    [ -n "$visible" ] || continue
-    cols=""
-    for c in $visible; do cols="$cols${cols:+, }\`$c\`"; done
-    echo "GRANT SELECT ($cols) ON \`$db\`.\`$table\` TO 'agent_data'@'localhost';"
-  done
-}
-# --- end data_grants
-
 if [ "$mode" = check ]; then
   blockers=0
   say() { printf '%-26s %s\n' "$1" "$2"; }
@@ -277,7 +253,12 @@ if [ "$mode" = check ]; then
   say "typed op helper" "$([ -f "$TYPED_OP" ] && echo "installed (sha256 $(sha256sum "$TYPED_OP" | cut -c1-12))" || echo none)"
   say "script steps" "$([ -e "$EXEC_GATE_DIR/script-off" ] && echo "off (gate.script)" || echo on)"
   say "copies cleanup" "$([ -f "$COPIES_UNIT.timer" ] && echo "agent-kd-copies.timer $(systemctl is-enabled agent-kd-copies.timer 2>/dev/null || true) $(systemctl is-active agent-kd-copies.timer 2>/dev/null || true)" || echo none)"
-  say "test environments" "$([ -f "$TEST_ENVS" ] && echo "a list is installed (sha256 $(sha256sum "$TEST_ENVS" | cut -c1-12)): its steps run unsigned" || echo none)"
+  say "db grants" "$([ -f "$DB_GRANTS_UNIT.timer" ] && echo "agent-db-grants.timer $(systemctl is-enabled agent-db-grants.timer 2>/dev/null || true) $(systemctl is-active agent-db-grants.timer 2>/dev/null || true)" || echo none)"
+  if [ -f "$DB_GRANTS" ] && [ -f "$DB_GRANTS_CONF" ] && [ -n "${py:-}" ]; then
+    # read-only: the violations of the rule (a secret column granted, a whole table, a missing column) go to stderr
+    say "db grants check" "$("$py" -I "$DB_GRANTS" check 2>&1 | tail -n 1 || true)"
+  fi
+  say "test environments" "$([ -f "$TEST_ENVS" ]&& echo "a list is installed (sha256 $(sha256sum "$TEST_ENVS" | cut -c1-12)): its steps run unsigned" || echo none)"
   for path in $(test_env_reads "$TEST_ENVS" 2>/dev/null || true); do
     if runuser -u agent-ro -- test -r "$path" -a -x "$path" 2>/dev/null; then say "test env read" "$path: open to agent-ro"
     else say "test env read" "$path: NOT open to agent-ro (install again with --test-envs)"; fi
@@ -298,6 +279,9 @@ if [ "$mode" = remove ]; then
   # the copies' cleanup goes with the helper it runs; the copies themselves stay
   systemctl disable --now agent-kd-copies.timer >/dev/null 2>&1 || true
   rm -f "$COPIES_UNIT.service" "$COPIES_UNIT.timer"
+  # the grants' timer goes with the users it keeps (DROP USER below takes their grants)
+  systemctl disable --now agent-db-grants.timer >/dev/null 2>&1 || true
+  rm -f "$DB_GRANTS_UNIT.service" "$DB_GRANTS_UNIT.timer" "$DB_GRANTS" "$DB_GRANTS_CONF"
   systemctl daemon-reload || true
   rm -f /etc/sudoers.d/agent-ro "$GATE" "$SNAPSHOT" "$USAGE" "$CONF_VIEW" "$FORBIDDEN" "$EXEC_GATE" "$EXEC_POLICY" "$APP_FLAG" "$TYPED_OP" "$EXEC_GATE_DIR/script-off" "$EXEC_GATE_JSON" "$EXEC_SIGNERS" "$TEST_ENVS"
   rm -rf "$EXEC_USED"
@@ -585,11 +569,10 @@ fi
 # 6. SELinux (AlmaLinux): labels for the new files
 if command -v restorecon >/dev/null; then restorecon -R /home/agent-ro/.ssh "$GATE" "$SNAPSHOT" "$USAGE" "$CONF_VIEW" "$EXEC_GATE" "$EXEC_POLICY" "$EXEC_GATE_DIR" "$(dirname "$EXEC_USED")" || true; fi
 
-# 7. MySQL: agent_ro — only SELECT on the list of tables, PROCESS and performance_schema
+# 7. MySQL: agent_ro — PROCESS, performance_schema and, through agent-db-grants (7c), SELECT on every column of
+# --mysql-db but the secret ones
 if [ -n "$mysql_db" ]; then
   [[ $mysql_db =~ ^[A-Za-z0-9_]+$ ]] || { echo "--mysql-db: invalid name" >&2; exit 2; }
-  # the tables for agent_ro come from the deployment's inventory (mysql_tables); tables with secrets are not among them
-  [[ $mysql_tables =~ ^[A-Za-z0-9_]+( [A-Za-z0-9_]+)*$ ]] || { echo "--mysql-tables: table names separated by spaces" >&2; exit 2; }
   [ -f /etc/mysql/debian.cnf ] || { echo "no /etc/mysql/debian.cnf: how root logs in to MySQL on $(hostname) is for the owner to decide" >&2; exit 1; }
   refuse_symlinks
   cnf=/home/agent-ro/.my.cnf
@@ -619,24 +602,15 @@ if [ -n "$mysql_db" ]; then
   chown agent-ro:agent-ro "$tmp"
   chmod 0600 "$tmp"
   mv -f "$tmp" "$cnf"
-  existing=$(mysql_root -N -B -e "SELECT table_name FROM information_schema.tables WHERE table_schema='$mysql_db'")
   {
     echo "SET SESSION lock_wait_timeout=10;"
     echo "GRANT PROCESS ON *.* TO 'agent_ro'@'localhost';"
     echo "GRANT SELECT ON performance_schema.* TO 'agent_ro'@'localhost';"
-    for table in $mysql_tables; do
-      if printf '%s\n' "$existing" | grep -qx "$table"; then
-        echo "GRANT SELECT ON \`$mysql_db\`.\`$table\` TO 'agent_ro'@'localhost';"
-      else
-        echo "no table $mysql_db.$table, skipped" >&2
-      fi
-    done
   } | mysql_root
 fi
 
-# 7b. MySQL agent_data (kd-data): SELECT on every table of --data-dbs, but per column where a table has a
-# secret column — a SELECT of that column is refused by MySQL itself; 2 connections. The grants are rebuilt on every
-# run (a new table, a new hidden column); the hidden columns are printed for the owner.
+# 7b. MySQL agent_data (kd-data): the user and its cnf, 2 connections; its SELECT on every column of --data-dbs but
+# the secret ones (a SELECT of such a column is refused by MySQL itself) comes from agent-db-grants (7c)
 if [ -n "$data_dbs" ]; then
   refuse_symlinks
   pw_re='^Kd-[A-Za-z0-9]{28}9a$'
@@ -660,29 +634,54 @@ if [ -n "$data_dbs" ]; then
   chown agent-ro:agent-ro "$tmp"
   chmod 0600 "$tmp"
   mv -f "$tmp" "$DATA_CNF"
-  hidden_list=""
-  for h in $data_hidden; do hidden_list="$hidden_list${hidden_list:+,}'$h'"; done
-  grants=$(mktemp)
-  echo "SET SESSION lock_wait_timeout=10;" > "$grants"
-  echo "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'agent_data'@'localhost';" >> "$grants"
-  for db in $data_dbs; do
-    if ! mysql_root -N -B -e "SELECT 1 FROM information_schema.schemata WHERE schema_name='$db'" | grep -qx 1; then
-      echo "data.read: no database $db on $(hostname), skipped" >&2; continue
-    fi
-    # one line per table: [!]<table>|<visible columns>|<hidden columns>|. (! — a table or column name that is not plain)
-    mysql_root -N -B -e "SET SESSION group_concat_max_len=1048576;
-      SELECT CONCAT(IF(SUM(column_name NOT REGEXP '^[A-Za-z0-9_]+\$') OR table_name NOT REGEXP '^[A-Za-z0-9_]+\$',
-                       '!', ''), table_name, '|',
-        IFNULL(GROUP_CONCAT(IF(h, NULL, column_name) ORDER BY ordinal_position SEPARATOR ' '), ''), '|',
-        IFNULL(GROUP_CONCAT(IF(h, column_name, NULL) ORDER BY ordinal_position SEPARATOR ' '), ''), '|.')
-      FROM (SELECT table_name, column_name, ordinal_position,
-              (LOWER(column_name) REGEXP '$DATA_SECRET_RE'
-               OR CONCAT(table_schema, '.', table_name, '.', column_name) IN (${hidden_list:-''})) AS h
-            FROM information_schema.columns WHERE table_schema='$db') c
-      GROUP BY table_name ORDER BY table_name" | data_grants "$db" >> "$grants"
-  done
-  mysql_root < "$grants"
-  rm -f "$grants"
+fi
+
+# 7c. agent-db-grants: one rule for agent_ro and agent_data — SELECT per column on every column of their databases
+# but the secret ones (by name, and --data-hidden), applied as a difference: grant what is missing, revoke what is
+# extra (a whole-table or database grant too). Its list is root's; an install without --mysql-db keeps the
+# installed agent_ro entry, one without --data-dbs the agent_data entry and the hidden columns. The timer runs it
+# once a minute: a table a migration adds is readable within a minute, with no change of the inventory.
+if [ -n "$db_grants_src" ]; then
+  "$py" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$db_grants_src"
+  install -d -o root -g root -m 0755 "$(dirname "$DB_GRANTS")"
+  install -o root -g root -m 0755 "$db_grants_src" "$DB_GRANTS"
+  if command -v restorecon >/dev/null; then restorecon "$DB_GRANTS" || true; fi
+fi
+if [ -n "$mysql_db$data_dbs" ] || [ -f "$DB_GRANTS_CONF" ]; then
+  [ -f "$DB_GRANTS" ] || { echo "ERROR: --db-grants <file> is required: agent-db-grants keeps the MySQL reads" >&2; exit 1; }
+  install -d -o root -g root -m 0755 "$FORBIDDEN_DIR"
+  tmp=$(mktemp)
+  "$py" -I -c 'import json, sys
+path, ro_db, data_given, data_dbs, hidden = sys.argv[1:6]
+try:
+    with open(path, encoding="utf-8") as handle:
+        old = json.load(handle)
+except (OSError, ValueError):
+    old = {}
+old = old if isinstance(old, dict) else {}
+users = old.get("users") if isinstance(old.get("users"), dict) else {}
+hidden_list = old.get("hidden") if isinstance(old.get("hidden"), list) else []
+if ro_db:
+    users["agent_ro"] = [ro_db]
+if data_given:
+    users["agent_data"] = data_dbs.split()
+    hidden_list = hidden.split()
+print(json.dumps({"schema_version": 1, "users": users, "hidden": hidden_list}, indent=1, sort_keys=True))' \
+    "$DB_GRANTS_CONF" "$mysql_db" "${data_dbs:+1}" "$data_dbs" "$data_hidden" > "$tmp"
+  install -o root -g root -m 0644 "$tmp" "$DB_GRANTS_CONF"
+  printf '[Unit]\nDescription=Keep the agents MySQL reads: SELECT on every non-secret column (agent-db-grants)\n\n[Service]\nType=oneshot\nExecStart=%s -I %s apply\n' \
+    "$py" "$DB_GRANTS" > "$tmp"
+  install -o root -g root -m 0644 "$tmp" "$DB_GRANTS_UNIT.service"
+  printf '[Unit]\nDescription=Run agent-db-grants once a minute\n\n[Timer]\nOnCalendar=minutely\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n' \
+    > "$tmp"
+  install -o root -g root -m 0644 "$tmp" "$DB_GRANTS_UNIT.timer"
+  rm -f "$tmp"
+  if command -v restorecon >/dev/null; then restorecon "$DB_GRANTS_CONF" "$DB_GRANTS_UNIT.service" "$DB_GRANTS_UNIT.timer" || true; fi
+  systemctl daemon-reload
+  systemctl enable --now agent-db-grants.timer >/dev/null
+  # the first run here, before the owner's eyes: the hidden columns, the time, and a violation stops the install
+  "$py" -I "$DB_GRANTS" apply --verbose \
+    || { echo "ERROR: agent-db-grants apply failed (above); its timer retries every minute — journalctl -u agent-db-grants" >&2; exit 1; }
 fi
 
 # 8. The gateway's self-check as agent-ro

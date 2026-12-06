@@ -350,6 +350,7 @@ def test_main_hides_secret_columns_for_the_read_key_only(monkeypatch, users):
 
 
 def test_the_rule_of_secret_columns_is_the_one_of_the_data_grants():
-    setup = Path(gate.__file__).resolve().parents[1] / "install" / "target_setup.sh"
-    line = next(row for row in setup.read_text(encoding="utf-8").splitlines() if row.startswith("DATA_SECRET_RE="))
-    assert gate.SECRET_COLUMN.pattern == line.split("=", 1)[1].strip("'")
+    from gate import agent_db_grants
+
+    assert gate.SECRET_COLUMN.pattern == agent_db_grants.SECRET_COLUMN.pattern
+    assert gate.SECRET_COLUMN.flags == agent_db_grants.SECRET_COLUMN.flags

@@ -10,11 +10,13 @@ SYSADMIN = Path(__file__).resolve().parent.parent
 TARGET = (SYSADMIN / "install/target_setup.sh").read_text(encoding="utf-8")
 DEPLOY = (SYSADMIN / "install/deploy_target.sh").read_text(encoding="utf-8")
 
-def test_mysql_grants_only_the_inventorys_tables_and_keeps_password():
-    # the tables are the deployment's (mysql_tables of the overlay's inventory), checked before any SQL
-    assert "--mysql-tables) mysql_tables=$2; shift 2 ;;" in TARGET and "for table in $mysql_tables; do" in TARGET
-    assert "[[ $mysql_tables =~ ^[A-Za-z0-9_]+( [A-Za-z0-9_]+)*$ ]]" in TARGET
-    assert "get('mysql_tables', [])" in DEPLOY and "--mysql-tables '$tables'" in DEPLOY
+def test_mysql_agent_ro_reads_by_the_column_rule_and_keeps_password():
+    # no list of tables (KD-9620): agent-db-grants gives every non-secret column of --mysql-db; here PROCESS and
+    # performance_schema only
+    assert "mysql_tables" not in TARGET and "mysql_tables" not in DEPLOY
+    assert "[[ $mysql_db =~ ^[A-Za-z0-9_]+$ ]]" in TARGET
+    assert "GRANT PROCESS ON *.* TO 'agent_ro'@'localhost';" in TARGET
+    assert "GRANT SELECT ON performance_schema.* TO 'agent_ro'@'localhost';" in TARGET
     assert "lock_wait_timeout=10" in TARGET
     # a repeated run: the password is taken from .my.cnf if it exists and the user agent_ro is already created
     assert """if [ -f "$cnf" ] && mysql_root -N -B -e "SELECT 1 FROM mysql.user WHERE user='agent_ro' AND host='localhost'" | grep -qx 1; then""" in TARGET

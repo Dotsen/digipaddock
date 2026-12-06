@@ -1,11 +1,14 @@
 """the data key and the MySQL user of kd-data on a target server (target_setup.sh, deploy_target.sh)."""
 
-import re
+import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+from gate import agent_db_grants
 
 ROOT = Path(__file__).resolve().parents[3]
 SYSADMIN = ROOT / "agents" / "sysadmin"
@@ -16,15 +19,13 @@ BASH = shutil.which("bash")
 
 
 def secret_re():
-    line = next(
-        line for line in TARGET.splitlines() if line.startswith("DATA_SECRET_RE=")
-    )
-    return re.compile(line.split("=", 1)[1].strip("'"), re.I)
+    return agent_db_grants.SECRET_COLUMN
 
 
 @pytest.mark.parametrize(
     "column",
     [
+        "auth",  # a Web Push subscription's secret (KD-9620)
         "password",
         "account_password",
         "email_password",
@@ -72,6 +73,9 @@ def test_secret_columns_are_hidden_by_name(column):
         "host",
         "username",
         "photo",
+        "author",
+        "auth_method",
+        "endpoint_url",  # a proxy address stays readable: the gate masks its password (the owner, 06.12.2026)
     ],
 )
 def test_ordinary_columns_stay_visible(column):
@@ -99,11 +103,9 @@ def test_the_sysadmin_line_stays_and_the_data_line_forces_the_data_mode():
 
 def test_agent_data_gets_columns_without_secrets_and_two_connections():
     assert "WITH MAX_USER_CONNECTIONS 2;" in TARGET
-    assert (
-        "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'agent_data'@'localhost';" in TARGET
-    )
-    assert "REGEXP '$DATA_SECRET_RE'" in TARGET
-    assert '| data_grants "$db" >> "$grants"' in TARGET
+    # no grant of its own here: agent-db-grants gives the columns, as a difference (never REVOKE ALL first)
+    assert "REVOKE ALL" not in TARGET and "GRANT SELECT ON \\`" not in TARGET
+    assert "DATA_SECRET_RE" not in TARGET and "data_grants" not in TARGET
     # its own cnf, never the sysadmin's; no default database: kd-data names it
     assert (
         'printf \'[client]\\nuser=agent_data\\npassword="%s"\\n\' "$pw" > "$tmp"'
@@ -116,51 +118,80 @@ def test_agent_data_gets_columns_without_secrets_and_two_connections():
     assert "DROP USER IF EXISTS 'agent_data'@'localhost'" in TARGET
 
 
-def data_grants(lines):
-    """Run target_setup.sh's own data_grants over lines of one database: (stdout, stderr)."""
-    start = TARGET.index("data_grants() {")
-    body = TARGET[start : TARGET.index("# --- end data_grants")]
-    script = body + "data_grants db\n"
+def merge_list(installed, mysql_db="", data_dbs=None, data_hidden=""):
+    """Run target_setup.sh's own merge of agent-db-grants' list: the list it would install."""
+    start = TARGET.index("import json, sys\npath, ro_db")
+    code = TARGET[start : TARGET.index("' \\\n", start)]
+    path = installed
+    args = [str(path), mysql_db, "1" if data_dbs else "", data_dbs or "", data_hidden]
     done = subprocess.run(
-        [BASH, "-c", script],
-        input="".join(f"{line}\n" for line in lines),
+        [sys.executable, "-I", "-c", code, *args],
         capture_output=True,
         text=True,
         check=True,
     )
-    return done.stdout.splitlines(), done.stderr
+    return json.loads(done.stdout)
 
 
-@pytest.mark.skipif(BASH is None, reason="no bash")
-def test_grants_hide_secret_columns_and_never_open_a_table_of_secrets():
-    out, err = data_grants(
-        [
-            "orders|id status total||.",  # nothing hidden: the whole table
-            "users|id email|password api_token|.",  # per column
-            "api_tokens||token secret|.",  # secrets only: no grant at all (an empty middle field stays empty)
-            "!weird|id||.",  # a table or column name that is not plain: skipped whole
-            "t|password|x||.",  # a table named "t|password" (column x) if SQL missed it: one field too many
-            "u|a|b|",  # a line cut short: no end mark
-            "x`y|id||.",
-        ]
+def test_the_list_keeps_what_an_install_does_not_name(tmp_path):
+    installed = tmp_path / "db-grants.json"
+    first = merge_list(
+        installed, "shop", "shop archive", "shop.customers.phone shop.x.y"
     )
-    assert out == [
-        "GRANT SELECT ON `db`.`orders` TO 'agent_data'@'localhost';",
-        "GRANT SELECT (`id`, `email`) ON `db`.`users` TO 'agent_data'@'localhost';",
+    assert first == {
+        "schema_version": 1,
+        "users": {"agent_ro": ["shop"], "agent_data": ["shop", "archive"]},
+        "hidden": ["shop.customers.phone", "shop.x.y"],
+    }
+    installed.write_text(json.dumps(first), encoding="utf-8")
+    # an install without --mysql-db and the data key keeps both entries and the hidden columns
+    assert merge_list(installed) == first
+    # the data databases come with their hidden columns: given again, both are replaced
+    assert merge_list(installed, data_dbs="shop")["hidden"] == []
+    assert merge_list(installed, data_dbs="shop")["users"]["agent_ro"] == ["shop"]
+    # the list target_setup.sh writes is one the helper loads
+    installed.write_text(json.dumps(first), encoding="utf-8")
+    assert agent_db_grants.load_config(str(installed))["users"]["agent_data"] == [
+        "shop",
+        "archive",
     ]
+
+
+def test_the_grants_helper_its_list_and_its_timer_are_installed():
+    assert "DB_GRANTS=/usr/local/libexec/agent-db-grants" in TARGET
+    assert "DB_GRANTS_CONF=$FORBIDDEN_DIR/db-grants.json" in TARGET
+    assert 'install -o root -g root -m 0755 "$db_grants_src" "$DB_GRANTS"' in TARGET
+    assert 'install -o root -g root -m 0644 "$tmp" "$DB_GRANTS_CONF"' in TARGET
+    # once a minute: a table a migration adds is readable within a minute
+    assert "[Timer]\\nOnCalendar=minutely\\nAccuracySec=5s\\n" in TARGET
+    assert "ExecStart=%s -I %s apply\\n" in TARGET
+    assert "systemctl enable --now agent-db-grants.timer" in TARGET
+    # the first run is the install's own, and its failure (a violation, a MySQL error) stops the install
+    first = TARGET.index('"$py" -I "$DB_GRANTS" apply --verbose')
+    assert "exit 1; }" in TARGET[first : first + 220]
+    # the users exist before the helper grants them anything
     assert (
-        "hidden db.users: password api_token" in err
-        and "hidden db.api_tokens: token secret" in err
+        TARGET.index("CREATE USER IF NOT EXISTS 'agent_ro'")
+        < TARGET.index("CREATE USER IF NOT EXISTS 'agent_data'")
+        < first
+        < TARGET.index("# 8. The gateway's self-check")
     )
+    # --check shows the timer and the read-only check; --remove takes all of it away
+    assert 'say "db grants check" "$("$py" -I "$DB_GRANTS" check' in TARGET
+    remove = TARGET[TARGET.index('if [ "$mode" = remove ]') :]
+    assert "systemctl disable --now agent-db-grants.timer" in remove
     assert (
-        err.count("skipped") == 4
-        and "db.weird skipped" in err
-        and "db.t skipped" in err
+        'rm -f "$DB_GRANTS_UNIT.service" "$DB_GRANTS_UNIT.timer" "$DB_GRANTS" "$DB_GRANTS_CONF"'
+        in remove
     )
-    # the SQL marks a table name that is not plain too, and closes every line
-    assert (
-        "OR table_name NOT REGEXP '^[A-Za-z0-9_]+\\$'" in TARGET and "'|.')" in TARGET
-    )
+
+
+def test_deploy_sends_the_grants_helper_and_no_table_list():
+    assert "put agents/sysadmin/gate/agent_db_grants.py agent_db_grants.py" in DEPLOY
+    assert "--db-grants $remote_dir/agent_db_grants.py" in DEPLOY
+    assert 'mysql_args="--mysql-db $2"' in DEPLOY
+    assert "mysql_tables" not in DEPLOY and "mysql_tables" not in TARGET
+    assert "--mysql-tables" not in DEPLOY and "--mysql-tables" not in TARGET
 
 
 def test_self_check_of_the_data_mode():

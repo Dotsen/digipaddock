@@ -35,11 +35,8 @@ while [ $# -gt 0 ]; do
     --check|--remove) [ $# -eq 1 ] && [ -z "$mysql_args$exec_mode$replace_signers" ] || { echo "$1 takes no other arguments" >&2; exit 2; }
                       mode=$1; shift ;;
     --mysql-db) [[ ${2:-} =~ ^[A-Za-z0-9_]+$ ]] || { echo "--mysql-db <db>: letters, digits and _ only" >&2; exit 2; }
-                # the tables agent_ro reads are mysql_tables of the overlay's inventory
-                tables=$(git -C "$DEPLOY_TREE" show HEAD:agents/sysadmin/inventory.json | ${PYTHON:-python} -c "import json, sys; print(' '.join(json.loads(sys.stdin.buffer.read().decode('utf-8')).get('mysql_tables', [])))") \
-                  || { echo "could not read the overlay's inventory.json" >&2; exit 1; }
-                [[ $tables =~ ^[A-Za-z0-9_]+( [A-Za-z0-9_]+)*$ ]] || { echo "inventory.json: mysql_tables must be a non-empty list of table names" >&2; exit 1; }
-                mysql_args="--mysql-db $2 --mysql-tables '$tables'"; shift 2 ;;
+                # agent_ro reads every column of it but the secret ones (agent-db-grants on the target, KD-9620)
+                mysql_args="--mysql-db $2"; shift 2 ;;
     --exec-mode) [[ ${2:-} =~ ^(observe|enforce)$ ]] || { echo "--exec-mode observe|enforce" >&2; exit 2; }
                  exec_mode=$2; shift 2 ;;
     --replace-signers) replace_signers=1; shift ;;
@@ -219,6 +216,8 @@ put common/kd/exec_policy.py exec_policy.py
 put agents/sysadmin/gate/agent_app_flag.py agent_app_flag.py
 # the helper cron.line, file.drop and gate.script plan steps run as root
 put agents/sysadmin/gate/agent_typed_op.py agent_typed_op.py
+# the helper and timer that keep agent_ro's and agent_data's MySQL reads to the column rule
+put agents/sysadmin/gate/agent_db_grants.py agent_db_grants.py
 units_args=""
 if git -C "$DEPLOY_TREE" cat-file -e HEAD:agents/sysadmin/operations.json 2>/dev/null; then
   units=$(git -C "$DEPLOY_TREE" show HEAD:agents/sysadmin/operations.json | ${PYTHON:-python} -c "import json, sys; d = json.loads(sys.stdin.buffer.read().decode('utf-8')); u = d.get('critical_units'); assert u is None or (isinstance(u, list) and all(isinstance(x, str) for x in u)); print('-' if u is None else ' '.join(u))") \
@@ -268,7 +267,7 @@ ssh "$target" "$sudo sha256sum $remote_dir/exec_signers.json" | grep -q "^$want 
   || { echo "sha256 of exec_signers.json does not match: the transfer is corrupted" >&2; exit 1; }
 exec_args="--exec-gate $remote_dir/agent_exec_gate.py --exec-policy $remote_dir/exec_policy.py $units_args --exec-signers $remote_dir/exec_signers.json --alias $target --rp-id $rp_id --origin $origin${exec_mode:+ --exec-mode $exec_mode}${replace_signers:+ --replace-signers}"
 if monitor_window begin; then expect_open=1; else echo "warning: the monitor's rollout window did not open; the changes on $target will raise sec alerts" >&2; fi
-ssh "$target" "$sudo bash $remote_dir/target_setup.sh --gate $remote_dir/agent_ro_gate.py --snapshot $remote_dir/agent_sec_snapshot.py --usage $remote_dir/agent_hindsight_usage.py --conf-view $remote_dir/agent_conf_view.py $forbidden_args --exec-user $exec_user --stage-ip $STAGE_IP --stage-alias $STAGE --timezone $TIMEZONE $exec_args --app-flag $remote_dir/agent_app_flag.py --typed-op $remote_dir/agent_typed_op.py $envs_args --ro-key '$ro_key' --exec-key '$exec_key' $mysql_args $data_args $read_args"
+ssh "$target" "$sudo bash $remote_dir/target_setup.sh --gate $remote_dir/agent_ro_gate.py --snapshot $remote_dir/agent_sec_snapshot.py --usage $remote_dir/agent_hindsight_usage.py --conf-view $remote_dir/agent_conf_view.py $forbidden_args --exec-user $exec_user --stage-ip $STAGE_IP --stage-alias $STAGE --timezone $TIMEZONE $exec_args --app-flag $remote_dir/agent_app_flag.py --typed-op $remote_dir/agent_typed_op.py --db-grants $remote_dir/agent_db_grants.py $envs_args --ro-key '$ro_key' --exec-key '$exec_key' $mysql_args $data_args $read_args"
 if [ "$expect_open" = 1 ]; then
   expect_open=0
   monitor_window end || echo "warning: the monitor's rollout window did not close; it expires by itself, the changes on $target will raise sec alerts" >&2

@@ -1205,10 +1205,10 @@ def _sqlite_size(row) -> int:
 
 
 # The read profile: a column whose name says it holds a secret reads as NULL, wherever the statement uses it — the
-# rule of kd-data's MySQL grants (target_setup.sh DATA_SECRET_RE, the same text), here through SQLite's authorizer.
+# rule of the agents' MySQL grants (agent_db_grants.SECRET_COLUMN, the same text), here through SQLite's authorizer.
 SECRET_COLUMN = re.compile(
     r"password|passwd|pwd|secret|token|cookie|api_?key|auth_?key|priv(ate)?_?key|credential|validator|salt|"
-    r"(^|_)pass(_|$)|(^|_)t?otp(_|$)", re.ASCII | re.I)
+    r"(^|_)pass(_|$)|(^|_)t?otp(_|$)|^auth$", re.ASCII | re.I)
 _SQLITE_READ = 20
 # and no way around the column rule: sqlite_dbpage returns the file's pages, sqlite_stat3/4 the sampled keys of an
 # index (sqlite_stat1 has only counts and goes with them: one rule for the family)
