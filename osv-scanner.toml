@@ -26,3 +26,12 @@ reason = "minimatch 10.2.6 only via glob 11.1.0 of workbox-build at build time: 
 id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-03-02
 reason = "minimatch 10.2.6 only via glob 11.1.0 of workbox-build at build time: escape() is never called, patterns are the static ones of vite.config.ts"
+
+# CVE-2026-144291: glob silently drops an absolute `ignore` pattern when `root`/`cwd` contains braces (fixed only in
+# glob 14.0.6). The same glob 11.1.0 of workbox-build: its globSync runs with cwd = the build output and the ignore
+# list of vite.config.ts globIgnores (relative) plus swSrc/swDest, which workbox-build makes relative to that
+# directory (rebasePath) — no absolute ignore pattern is ever passed.
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2027-03-05
+reason = "glob 11.1.0 only via workbox-build at build time: every ignore pattern it gets is relative to the build output, the absolute-ignore path is never taken"
