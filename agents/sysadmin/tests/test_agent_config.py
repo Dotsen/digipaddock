@@ -48,7 +48,8 @@ def test_the_occasional_references_are_playbooks_the_instruction_points_to():
     table in place of the example it must still fit under the limit (it did not: the release of 2026-11-26 could
     not install the role)."""
     for name, section in (("typed-steps.md", "Tools"), ("factory-host.md", "Tools"), ("factory-host.md", "Kill switches"),
-                          ("monitor.md", "Monitor events"), ("monitor.md", "Security")):
+                          ("monitor.md", "Monitor events"), ("monitor.md", "Security"), ("environments.md", "Tools"),
+                          ("environments.md", "Board")):
         assert f"`playbooks/{name}`" in _section(section), (name, section)
         assert "{{" not in _playbook(name)
     typed = _playbook("typed-steps.md")
@@ -59,17 +60,26 @@ def test_the_occasional_references_are_playbooks_the_instruction_points_to():
     tools = _section("Tools")
     assert "`cron.line` and `file.drop` never on example-stage" in tools
     assert "Prefer a typed step to a `script` step whenever one fits" in tools
+    # the gate cannot read AlmaLinux's root-only /var/log/secure; the journal holds the same records (KD-9486)
+    assert "on AlmaLinux `/var/log/secure` is root's alone: read the journal form there" in tools
     monitor = _playbook("monitor.md")
     for phrase in ("`kd-monitor revoke P-<n> [P-m … | P-a..P-b]", "«ошибка: ключ ещё разрешён на …»",
                    "`cron.line` root's crontab", "open no window"):
         assert phrase in monitor, phrase
     security = _section("Security")
     assert "never propose `accept` for it" in security and "You never open or close a window yourself" in security
-    # the room a deployment's own server table needs beyond the example's
-    assert len(CLAUDE_MD.encode("utf-8")) + DEPLOYMENT_ROOM <= agent_text.MAX_TEXT_BYTES
+    environments = _playbook("environments.md")
+    for phrase in ('"verb": "app.tool"', '"verb": "app.flag"', "`approved by the test-environment rule until <time>",
+                   "propose a `gate.testenvs` plan", "`Выкат KD-<n>: <project> <environment>`",
+                   '--limit "план предложен, ничего не выполнено"'):
+        assert phrase in environments, phrase
+    # the room a deployment's own server table needs beyond the example's, and the room the next rule needs (KD-9486:
+    # the role text was 15 bytes under the limit, so any addition failed the reinstall)
+    assert len(CLAUDE_MD.encode("utf-8")) + DEPLOYMENT_ROOM + GROWTH_ROOM <= agent_text.MAX_TEXT_BYTES
 
 
 DEPLOYMENT_ROOM = 10 * 1024  # bytes: a table of 14 servers is 7.5 KiB larger than servers.example.md
+GROWTH_ROOM = 4 * 1024  # bytes: a new rule fits without a trim in the same change; past it — move a procedure out
 
 
 def test_the_instruction_renders_for_a_deployment_of_one_server():

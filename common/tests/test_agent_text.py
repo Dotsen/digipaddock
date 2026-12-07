@@ -92,6 +92,11 @@ def _dev_playbook(name: str) -> str:
     return agent_text.render_playbook((ROOT / "agents/dev/playbooks" / name).read_text("utf-8"), FIXTURE_HOST)
 
 
+def _sysadmin_playbook(name: str) -> str:
+    """One of the sysadmin's playbooks as installed (KD-9486: its instruction sat at the size limit)."""
+    return agent_text.render_playbook((ROOT / "agents/sysadmin/playbooks" / name).read_text("utf-8"), FIXTURE_HOST)
+
+
 @pytest.mark.parametrize("agent", AGENTS)
 def test_render_is_deterministic(agent):
     first = _agent_text(agent)
@@ -981,10 +986,12 @@ def test_the_sysadmin_knows_the_stand_tools_of_a_php_application():
     """a project environment may be a PHP application — spark commands and switches of its env file — and
     the read-only gate reads a SQLite file."""
     tools = _section(_agent_text("sysadmin"), "Tools")
-    for phrase in ('"tool": "spark"', "the first argument is a spark command of the entry",
-                   "a key of the entry's env file", "one of the values the entry lists for it",
-                   '`sqlite3 <file> "SELECT…"`', "`SELECT name FROM sqlite_master`"):
+    for phrase in ('`sqlite3 <file> "SELECT…"`', "`SELECT name FROM sqlite_master`", "`playbooks/environments.md`"):
         assert phrase in tools, phrase
+    environments = _sysadmin_playbook("environments.md")
+    for phrase in ('"tool": "spark"', "the first argument is a spark command of the entry",
+                   "a key of the entry's env file", "one of the values the entry lists for it"):
+        assert phrase in environments, phrase
 
 
 def test_dev_installs_locked_dependencies_itself():
@@ -1013,17 +1020,20 @@ def test_the_sysadmin_runs_a_test_environments_plan_without_the_owner():
     """a plan made only of a test environment's steps is approved by the cabinet's rule — the sysadmin runs
     it in the same turn and tells the owner nothing to decide; any other step sends the whole plan to him."""
     tools = _section(_agent_text("sysadmin"), "Tools")
-    for phrase in ('`"test": true`', "approved by the test-environment rule", "run the steps in this same turn",
-                   "nothing wakes you", "the whole plan goes to his signature as before",
+    for phrase in ('`"test": true`', "approved by the test-environment rule", "run the steps in this same turn"):
+        assert phrase in tools, phrase
+    environments = _sysadmin_playbook("environments.md")
+    for phrase in ("nothing wakes you", "the whole plan goes to his signature as before",
                    "the server's list of test environments is behind the catalog",
                    "never the same step as a `script`"):
-        assert phrase in tools, phrase
+        assert phrase in environments, phrase
 
 
 def test_a_rollout_on_a_test_environment_is_answered_with_its_results():
     """`server_change` help for a test environment ends in the helper's turn — the steps ran, the helper's
     card is closed and the answer says what each step showed; dev does not wait for the owner."""
-    board = _section(_agent_text("sysadmin"), "Board")
+    assert "`playbooks/environments.md`" in _section(_agent_text("sysadmin"), "Board")
+    board = _sysadmin_playbook("environments.md")
     for phrase in ("A test environment (the proposal answers `approved by the test-environment rule`)",
                    '`kd-task edit KD-<m> --status Done --final-summary "<what each step and check showed>"`',
                    "what each step showed", "word for word", "the one card you work outside your thread"):
@@ -1046,16 +1056,15 @@ def test_one_rollout_card_per_change_and_environment():
                    "goes on the sysadmin's rollout card still open", "the retry is a new request",
                    "under an entry's `readonly` only when its code writes neither a database nor settings"):
         assert phrase in workflow, phrase
-    board = _section(_agent_text("sysadmin"), "Board")
+    board = _sysadmin_playbook("environments.md")
     for phrase in ("One card per source card and environment",
                    "your open `Выкат KD-<n>: <project> <environment>` (`kd-task list -a @sysadmin -p admin`) takes "
                    "the new plan", "Comparison, switch, check: one plan in that order (a comparison exiting 1 stops "
                    "it)", "leave KD-<m> open with what it printed"):
         assert phrase in board, phrase
-    tools = _section(_agent_text("sysadmin"), "Tools")
     for phrase in ("`service.reload` or `service.restart` of a unit their entries list under `reload`",
                    "an `app.tool` of an entry's `readonly` command (any server, production too)"):
-        assert phrase in tools, phrase
+        assert phrase in board, phrase
 
 
 def test_the_server_change_kind_says_what_runs_without_a_signature():
