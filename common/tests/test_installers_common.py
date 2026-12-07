@@ -164,6 +164,13 @@ def test_stage_setup_installs_no_bun():
     assert 'bash "$REPO/common/install/claude_setup.sh" install' in text  # root's Claude Code (KD-9474)
 
 
+def test_stage_setup_removes_the_base_users_claude_copy():
+    """KD-9486: add_user.sh removed the agents' home copies, the base user kept one; it goes by its owner."""
+    text = _read("install/stage_setup.sh")
+    remove = "runuser -u \"$base\" -- bash -c 'cd ~ && rm -f -- .local/bin/claude && rm -rf -- .local/share/claude'"
+    assert remove in text and text.index('claude_setup.sh" install') < text.index(remove)
+
+
 def test_render_host_units_are_in_the_tree():
     host = _read("install/render_host.sh")
     loop = re.search(r'^UNITS="(.*)"$', host, re.M).group(1).split()

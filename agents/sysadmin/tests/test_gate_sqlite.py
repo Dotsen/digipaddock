@@ -299,7 +299,8 @@ def test_a_secret_column_reads_as_null_in_the_read_profile(users, sql):
     result = gate.run_sqlite(str(users), sql, hide_secret_columns=True)
     assert result.returncode == 0, text(result)
     assert not [secret for secret in SECRETS if secret in text(result)]
-    assert [secret for secret in SECRETS if secret in text(gate.run_sqlite(str(users), sql))] or "ORDER BY" in sql
+    raw = gate.run_sqlite(str(users), sql, hide_secret_columns=False)
+    assert [secret for secret in SECRETS if secret in text(raw)] or "ORDER BY" in sql
 
 
 @pytest.mark.parametrize(
@@ -314,8 +315,8 @@ def test_a_secret_column_reads_as_null_in_the_read_profile(users, sql):
 def test_a_secret_column_answers_no_question_in_the_read_profile(users, where):
     """A condition on the column must not tell its value by which rows come back."""
     sql = "SELECT login FROM users WHERE " + where
-    assert text(gate.run_sqlite(str(users), sql)) == "login\nann\n"
-    assert text(gate.run_sqlite(str(users), sql, hide_secret_columns=True)) == "login\n"
+    assert text(gate.run_sqlite(str(users), sql, hide_secret_columns=False)) == "login\nann\n"
+    assert text(gate.run_sqlite(str(users), sql)) == "login\n"
 
 
 def test_the_read_profile_reads_no_raw_pages_and_no_index_samples(users):
@@ -324,7 +325,7 @@ def test_the_read_profile_reads_no_raw_pages_and_no_index_samples(users):
     conn = sqlite3.connect(str(users))
     conn.executescript("CREATE INDEX by_key ON users (api_key); ANALYZE;")
     conn.close()
-    assert gate.run_sqlite(str(users), "SELECT * FROM sqlite_stat1").returncode == 0
+    assert gate.run_sqlite(str(users), "SELECT * FROM sqlite_stat1", hide_secret_columns=False).returncode == 0
     for sql in ("SELECT * FROM sqlite_stat1", "SELECT login FROM users WHERE id IN (SELECT 1 FROM sqlite_stat1)"):
         result = gate.run_sqlite(str(users), sql, hide_secret_columns=True)
         assert result.returncode == 1 and "запрос не разрешён" in text(result), sql
@@ -341,12 +342,51 @@ def test_the_other_columns_are_intact_in_the_read_profile(users):
     )
 
 
-def test_main_hides_secret_columns_for_the_read_key_only(monkeypatch, users):
+def test_main_hides_secret_columns_for_every_key(monkeypatch, users):
+    """KD-9486: the sysadmin's own key read `password` in clear; the rule is the gate's, not the read profile's."""
     sql = "SELECT login, api_key FROM users ORDER BY id"
-    code, out, _ = run_main(monkeypatch, users, sql, ["--read"])
-    assert (code, out) == (0, "login\tapi_key\nann\tNULL\nbob\tNULL\n")
-    code, out, _ = run_main(monkeypatch, users, sql)
-    assert code == 0 and "k-123" in out
+    for argv in (["--read"], []):
+        code, out, _ = run_main(monkeypatch, users, sql, argv)
+        assert (code, out) == (0, "login\tapi_key\nann\tNULL\nbob\tNULL\n"), argv
+
+
+@pytest.fixture
+def settings(tmp_path):
+    path = tmp_path / "settings.sqlite"
+    conn = sqlite3.connect(str(path))
+    conn.executescript(
+        "CREATE TABLE settings (id INTEGER, name TEXT, value TEXT);"
+        "INSERT INTO settings VALUES (1, 'mode', 'whitelabel');"
+        "INSERT INTO settings VALUES (2, 'api_key', 'sk-live-0123');"
+        "INSERT INTO settings VALUES (3, 'SMTP_PASSWORD', 'hunter2');"
+        "INSERT INTO settings VALUES (4, 'jwt.secret', NULL);"
+        "INSERT INTO settings VALUES (5, 'token refreshed at noon', 'ok');"
+    )
+    conn.commit()
+    conn.close()
+    return path
+
+
+def test_a_value_beside_a_secrets_name_reads_as_stars(settings):
+    """A key/value table: the value column has an ordinary name, and a tab-separated row gives the text masks no
+    `name=` to find — the name cell beside it says what the value is (KD-9486)."""
+    result = gate.run_sqlite(str(settings), "SELECT id, name, value FROM settings ORDER BY id")
+    assert text(result) == (
+        "id\tname\tvalue\n"
+        "1\tmode\twhitelabel\n"
+        "2\tapi_key\t***\n"
+        "3\tSMTP_PASSWORD\t***\n"
+        "4\tjwt.secret\tNULL\n"
+        "5\ttoken refreshed at noon\tok\n"  # a sentence is not a name
+    )
+    raw = gate.run_sqlite(str(settings), "SELECT value FROM settings WHERE id = 2", hide_secret_columns=False)
+    assert "sk-live-0123" in text(raw)
+
+
+def test_main_counts_the_values_it_hid_beside_a_secrets_name(monkeypatch, settings):
+    code, out, _ = run_main(monkeypatch, settings, "SELECT name, value FROM settings WHERE id < 4 ORDER BY id")
+    assert code == 0 and "sk-live" not in out and "hunter2" not in out
+    assert "скрыто секретов: 2" in out
 
 
 def test_the_rule_of_secret_columns_is_the_one_of_the_data_grants():

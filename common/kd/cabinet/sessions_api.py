@@ -390,6 +390,20 @@ def _host_report(ctx, principal, request):
 
 
 # --- commands, sessions -----------------------------------------------------------------------
+# An agent's signals for itself without a card (its chat, «Монитор» — the monitor's wakes come so) have no card's
+# continuations window: at most 60 an hour, like its board writes (KD-9486). A repeat of a queued key is the same
+# command and is not refused.
+SELF_SIGNALS_PER_HOUR = 60
+
+
+def _cardless_self_signals(ctx, agent: str) -> int:
+    since = continuations._since(ctx, 3600)
+    return int(ctx.store._conn.execute(
+        "SELECT COUNT(*) FROM commands WHERE agent=? AND card='' AND kind='signal' AND initiator=? AND created>=?",
+        (agent, "agent:" + agent, since),
+    ).fetchone()[0])
+
+
 def _command_enqueue(ctx, principal, request):
     """An explicit signal: an executor's (kd-nudge, kd-work reply — the coordinator's wakes) for any agent, or an
     agent's for itself (the monitor's wake of its own agent). The cabinet's own key prefixes are nobody's
@@ -422,6 +436,9 @@ def _command_enqueue(ctx, principal, request):
             why = continuations.self_signal_refusal(ctx, record)
             if why:
                 raise api.ApiError("refused", why)
+        elif _cardless_self_signals(ctx, agent) >= SELF_SIGNALS_PER_HOUR and not ctx.store._conn.execute(
+                "SELECT 1 FROM commands WHERE key=?", (key,)).fetchone():
+            raise api.ApiError("refused", f"rate limit: {SELF_SIGNALS_PER_HOUR} signals without a card per hour")
     command = commands.enqueue_signal(
         ctx.store, agent=agent, text=text, card=card, initiator=api.card_actor(principal), key=key, space=space,
         strict=True,

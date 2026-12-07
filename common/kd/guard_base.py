@@ -142,6 +142,58 @@ def sudo_in_parsed(text: str) -> bool:
     return False
 
 
+# A folder's instructions: Claude Code loads CLAUDE.md, CLAUDE.local.md and .claude/rules/ of a folder once a file there
+# is read, so a session that leaves one writes instructions for a later session (KD-9486).
+FOLDER_MEMORY = re.compile(r"CLAUDE(?:\.local)?\.md|\.claude/rules")
+INTERPRETER = re.compile(r"(?:python|perl|ruby|node|php|lua|awk|gawk|mawk)[0-9.]*$")
+INLINE_CODE = re.compile(r"-[A-Za-z]*[ceEr]$|--(?:eval|exec|command|run)(?:=|$)")
+REDIRECT_WORD = re.compile(r"^\d*>")
+SHELL_WRITERS = {"tee", "cp", "mv", "install", "ln", "rsync", "sed", "dd", "truncate", "touch", "tar", "unzip",
+                 "patch", "git"}
+
+
+def _segments(words: List[str]) -> List[List[str]]:
+    out, cur = [], []  # type: List[List[str]], List[str]
+    for word in words + [";"]:
+        if word in OPERATORS:
+            if cur:
+                out.append(cur)
+            cur = []
+        else:
+            cur.append(word)
+    return out
+
+
+def inline_code_names_folder_memory(words: List[str]) -> bool:
+    """An interpreter given its code in the command (python3 -c, perl -e, node -e, awk '…') whose text names a
+    folder's instructions: a text check cannot follow what that code writes."""
+    for segment in _segments(words):
+        argv = shell.command_argv(segment)
+        if not argv or not INTERPRETER.match(posixpath.basename(argv[0])):
+            continue
+        inline = "awk" in posixpath.basename(argv[0]) or any(INLINE_CODE.match(w) for w in argv[1:])
+        if inline and any(FOLDER_MEMORY.search(w) for w in segment):
+            return True
+    return False
+
+
+def writes_folder_memory(words: List[str]) -> bool:
+    """A shell write that names a folder's instructions: a redirection, or a writer (cp, mv, tee, sed …) whose words
+    name one — as a target or as a source copied under its own name; or inline code (inline_code_names_folder_memory)."""
+    if inline_code_names_folder_memory(words):
+        return True
+    for segment in _segments(words):
+        argv = shell.command_argv(segment)
+        named = [i for i, w in enumerate(segment) if FOLDER_MEMORY.search(w)]
+        if not named:
+            continue
+        if argv and posixpath.basename(argv[0]) in SHELL_WRITERS:
+            return True
+        if any(REDIRECT_WORD.match(segment[i]) or (i and REDIRECT_WORD.match(segment[i - 1])) for i in named):
+            return True
+    return False
+
+
 def writes_local(local: List[str], trees, *, home: str = BASE_HOME,
                  refs: Sequence[Tuple[re.Pattern, str]] = ()) -> bool:
     """A local write inside trees: a redirection, tee, cp/mv/install/ln, sed -i, truncate, chmod/chown, rm.

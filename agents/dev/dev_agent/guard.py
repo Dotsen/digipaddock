@@ -87,6 +87,9 @@ WORK_MEMORY = ("CLAUDE.md", "CLAUDE.local.md")
 WORK_MEMORY_WHY = ("запись в work/CLAUDE.md и work/CLAUDE.local.md запрещена: их грузит каждая сессия агента "
                    "(заглушки владельца); как и CLAUDE.local.md в любой папке work/ и CLAUDE.md в work/tmp/ — их "
                    "сессия грузит, прочитав файл рядом; CLAUDE.md клона — можно")
+# python3 -c, perl -e … whose code names CLAUDE.md: what that code writes the write check cannot follow (KD-9486)
+INLINE_MEMORY_WHY = ("код в команде (python3 -c, perl -e, node -e, awk …), который называет CLAUDE.md, CLAUDE.local.md "
+                     "или .claude/rules, запрещён: куда он пишет, проверка не видит — CLAUDE.md клона правь Edit")
 WRITE_WHY = ((f"запись разрешена только в {WORK}/repo (кроме .claude и .mcp.json), {TMP}/ (тексты и вывод команд) "
               "и /dev/null; папка агента, /tmp — нет") if SLOT else
              (f"запись разрешена только в work/<Repo> (кроме .claude и .mcp.json), {TMP}/ (тексты, вложения и вывод команд), "
@@ -781,6 +784,8 @@ def decide(command: str, cwd: Optional[str] = None) -> Optional[str]:
                 return why
         if cmd in ("kd-merge", "kd-pr", "kd-forge") and SUBST.search(" ".join(seg)):
             return f"{cmd}: без подстановок ($(…), `…`, ${{…}}, $ИМЯ) — карточка и хук должны видеть ту же команду"
+    if gb.inline_code_names_folder_memory(words):
+        return INLINE_MEMORY_WHY
     # the host's name or the tree's file (it keeps the repository's): either is merge
     merges = {"kd-merge", naming.command("kd-merge")}
     if any(m in w for w in words for m in merges) and not any(

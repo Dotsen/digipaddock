@@ -76,6 +76,9 @@ AGENT_CONFIG_WHY = ("запись в настройки и окружение а
 # is closed to the agent
 MONITOR_TREE = "/var/lib/digipaddock"
 MONITOR_WHY = "состояние монитора и его страницы (/var/lib/digipaddock) меняет только kd-monitor"
+# a folder's CLAUDE.md, CLAUDE.local.md or .claude/rules/ would be instructions for a later session (KD-9486)
+FOLDER_MEMORY_WHY = ("CLAUDE.md, CLAUDE.local.md и .claude/rules/ из оболочки не пишутся (ни перенаправлением, ни cp/mv/"
+                     "tee, ни кодом python3 -c и подобных): это инструкции для следующих сессий")
 # the denylist does not count touch and mkdir as writes, but here they are: a directory in place of a page
 # (mkdir -p …/index.html) is EISDIR for os.replace and every page stalls; touch -d … index.html silences the
 # morning line about stale pages
@@ -305,6 +308,8 @@ def decide(command: str) -> Optional[str]:
         return AGENT_CONFIG_WHY
     if writes_monitor(local):
         return MONITOR_WHY
+    if guard_base.writes_folder_memory(local):
+        return FOLDER_MEMORY_WHY
     if unquoted_ro(local):
         return RO_QUOTE
     for server, remote in calls:

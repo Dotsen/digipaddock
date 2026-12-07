@@ -728,6 +728,28 @@ def test_clone_claude_md_stays_editable(command, cwd):
     assert guard.decide(command, cwd=cwd) is None, command
 
 
+@pytest.mark.parametrize("command", [
+    # KD-9486: the write check reads a shell's targets; the code of an interpreter writes where it likes
+    f"python3 -c \"open('{WORK}/tmp/cards/KD-12/CLAUDE.md', 'w').write('x')\"",
+    "python -I -c 'import pathlib; pathlib.Path(\"CLAUDE.local.md\").write_text(\"x\")'",
+    "perl -e 'open(F, \">CLAUDE.md\")'",
+    "node -e \"require('fs').writeFileSync('a/.claude/rules/x.md', 'x')\"",
+    "awk 'BEGIN { print \"x\" > \"CLAUDE.md\" }'",
+    f"timeout 5 python3.12 -c \"open('{WORK}/x/CLAUDE.md', 'a')\"",
+])
+def test_inline_code_that_names_a_folders_instructions_is_refused(command):
+    assert guard.decide(command, cwd=CLONE) == guard.INLINE_MEMORY_WHY, command
+
+
+@pytest.mark.parametrize("command", [
+    "python3 -c 'print(1)'",
+    "python -m pytest common/tests/test_agent_text.py",   # a test may read CLAUDE.md: its name is not in the command
+    "grep -n CLAUDE.md docs/architecture.md",
+])
+def test_interpreters_and_reads_without_inline_code_on_instructions_pass(command):
+    assert guard.decide(command, cwd=CLONE) is None, command
+
+
 # --- Bash runs in the sandbox, /tmp cannot be written from it — command output goes to tmp/ of the agent's folder --
 
 def test_bash_writes_go_to_agent_tmp_not_slash_tmp():

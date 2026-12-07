@@ -157,8 +157,10 @@ fi
 git config --global --get-all safe.directory | grep -qxF /srv/digipaddock-agents/board || git config --global --add safe.directory /srv/digipaddock-agents/board
 
 # 4. Claude Code: root's one install for every agent and the model probe (KD-9474), never in a home — the pinned
-#    build, its sha256 checked; a home's copy an older install left is not run by anything
+#    build, its sha256 checked; a home's copy an older install left is not run by anything, and the base user's goes
+#    as the agents' go in add_user.sh (KD-9486)
 bash "$REPO/common/install/claude_setup.sh" install
+runuser -u "$base" -- bash -c 'cd ~ && rm -f -- .local/bin/claude && rm -rf -- .local/share/claude'
 
 # 6. The shared floor of Claude Code rules (root) — a template with the host's names; render_host.sh installs it
 #    together with the units (step 9)

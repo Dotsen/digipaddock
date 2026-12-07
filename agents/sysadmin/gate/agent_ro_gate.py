@@ -1213,11 +1213,30 @@ _SQLITE_READ = 20
 # and no way around the column rule: sqlite_dbpage returns the file's pages, sqlite_stat3/4 the sampled keys of an
 # index (sqlite_stat1 has only counts and goes with them: one rule for the family)
 SQLITE_RAW = re.compile(r"^(sqlite_dbpage|sqlite_stat[0-9]*)$", re.ASCII | re.I)
+# A key/value table keeps a secret in an ordinary column (settings: name 'api_key', value '…'), and the text masks
+# need a `name=` before a value — a tab-separated row has none. A row with a cell that is such a name shows its other
+# text and blob cells as *** (KD-9486); numbers stay — an id or a count tells no secret's text.
+SECRET_NAME_CELL = re.compile(r"^[A-Za-z0-9_.-]{1,64}$", re.ASCII)
+SQLITE_MASKED_CELL = "***"
+
+
+def _names_a_secret(cell) -> bool:
+    return isinstance(cell, str) and bool(SECRET_NAME_CELL.match(cell)) and bool(SECRET_COLUMN.search(cell))
+
+
+def _sqlite_row(row) -> str:
+    named = [i for i, cell in enumerate(row) if _names_a_secret(cell)]
+    if not named:
+        return "\t".join(_sqlite_cell(cell) for cell in row)
+    return "\t".join(SQLITE_MASKED_CELL if i not in named and isinstance(cell, (str, bytes)) else _sqlite_cell(cell)
+                     for i, cell in enumerate(row))
 
 
 def run_sqlite(path: str, sql: str, timeout: float = SQLITE_TIMEOUT, limit: int = LIMIT,
-               hide_secret_columns: bool = False) -> Result:
-    """One reading statement over a SQLite file: a header line and the rows, cells joined by a tab."""
+               hide_secret_columns: bool = True) -> Result:
+    """One reading statement over a SQLite file: a header line and the rows, cells joined by a tab. A column whose
+    name says it holds a secret reads as NULL and a value beside a secret's name as ***, for every key (KD-9486);
+    ``hide_secret_columns=False`` is for the tests that show what the rule hides."""
     import pathlib
     import sqlite3
 
@@ -1253,11 +1272,17 @@ def run_sqlite(path: str, sql: str, timeout: float = SQLITE_TIMEOUT, limit: int 
         conn.set_authorizer(authorizer)
         cursor = conn.execute(sql)
         row = [column[0] for column in cursor.description or ()]
+        header = True
         while row is not None:
             if size + _sqlite_size(row) > limit:  # before a large cell is copied into text
                 truncated = True
                 break
-            line = ("\t".join(_sqlite_cell(cell) for cell in row) + "\n").encode("utf-8")
+            if header or not hide_secret_columns:
+                line = "\t".join(_sqlite_cell(cell) for cell in row)
+            else:
+                line = _sqlite_row(row)
+            header = False
+            line = (line + "\n").encode("utf-8")
             if size + len(line) > limit:
                 truncated = True
                 break
@@ -1839,6 +1864,54 @@ def _pem_lines(data: bytes, inside: bool = False) -> Tuple[bytes, bool]:
     return b"".join(out), inside
 
 
+# A window that starts inside a key (tail -n under /var/log, a journal window of a key logged line by line) has no
+# BEGIN line for PEM_RE or _pem_lines (KD-9486). Two signs still show the body: the key's END line, before which the
+# base64 lines of the window are the key's; and a run of full-width base64 lines (64 a PEM line, 70 an OpenSSH one) —
+# a certificate's body is masked too, it is no secret but nothing tells them apart. A line may carry a prefix (a
+# journal's or grep -n's) up to a space or a colon; a full-width line holds both cases of letters (base64 of random
+# bytes does, a hex digest never).
+KEY_LINE_RE = re.compile(rb"^((?:[^\n]*[\s:])?)([A-Za-z0-9+/]{4,76}={0,2})[ \t\r]*$")
+FULL_KEY_LINE_RE = re.compile(rb"^((?:[^\n]*[\s:])?)([A-Za-z0-9+/]{64}|[A-Za-z0-9+/]{70})[ \t\r]*$")
+KEY_RUN = 3  # full-width lines in a row
+
+
+def _full_key_line(line: bytes) -> bool:
+    match = FULL_KEY_LINE_RE.match(line)
+    return bool(match) and re.search(rb"[a-z]", match.group(2)) is not None \
+        and re.search(rb"[A-Z]", match.group(2)) is not None
+
+
+def _headless_keys(data: bytes, total: List[int]) -> bytes:
+    if PEM_MARK not in data and not re.search(rb"[A-Za-z0-9+/]{64}", data):
+        return data
+    lines = data.split(b"\n")
+    hide = set()
+    regions = 0
+    for i, line in enumerate(lines):
+        if PEM_END_RE.search(line) and b"BEGIN" not in line and i > 0 and KEY_LINE_RE.match(lines[i - 1]):
+            regions += 1
+            hide.add(i - 1)  # the key's last line may be short; the lines before it are full width
+            j = i - 2
+            while j >= 0 and j not in hide and _full_key_line(lines[j]):
+                hide.add(j)
+                j -= 1
+    run = []  # type: List[int]
+    for i, line in enumerate(lines + [b""]):
+        if i < len(lines) and _full_key_line(line):
+            run.append(i)
+            continue
+        if len(run) >= KEY_RUN and not set(run) <= hide:
+            regions += 1
+            hide.update(run)
+        run = []
+    if not hide:
+        return data
+    total[0] += regions
+    for i in hide:
+        lines[i] = KEY_LINE_RE.match(lines[i]).group(1) + MASK
+    return b"\n".join(lines)
+
+
 def _mask_lines(data: bytes, total: List[int]) -> bytes:
     """Every mask that keeps to one line: a private key line for line (_pem_lines), then LINE_MASKS. None of them adds
     or removes a line break, so the masked text keeps its line numbers. In redact_counted PEM_RE has joined every key
@@ -1853,6 +1926,7 @@ def redact_counted(data: bytes) -> Tuple[bytes, int]:
     """(the output with secrets masked, how many places were masked)."""
     total = [0]
     data = PEM_RE.sub(_fixed(_PEM_MASKED, total), data)
+    data = _headless_keys(data, total)
     data = EDGE_END_RE.sub(_fixed(b"://***", total), data)
     return _mask_lines(data, total), total[0]
 
@@ -2043,7 +2117,7 @@ def _serve(data: bool, environ, out, err) -> int:
     if sqlite:
         timeout = SQLITE_TIMEOUT
         _cap_memory()
-        result = run_sqlite(plan.argv[1], plan.argv[2], hide_secret_columns=read)
+        result = run_sqlite(plan.argv[1], plan.argv[2])
     elif plan.argv[0] in ("grep", "zgrep"):
         result = run_grep(command, plan.argv[0], env=CHILD_ENV)
     elif journal is not None:
@@ -2056,6 +2130,8 @@ def _serve(data: bool, environ, out, err) -> int:
     if read and plan.argv[0] == "journalctl" and journal is None:
         output = drop_private(output)
     output, hidden = redact_counted(output)
+    if sqlite:
+        hidden += result.output.count(MASK)  # the cells a secret's name beside them hid
     if plan.argv[0] in ("grep", "zgrep"):
         # grep read the masked text, so its lines come masked already: count the marks (a URL's "***:***@" is one;
         # a file's own "***" counts too)

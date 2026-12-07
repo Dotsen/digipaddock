@@ -294,6 +294,46 @@ def test_edge_start_needs_a_token_before_at():
     assert gate.redact_counted(data) == (data, 0)
 
 
+# --- a window that starts inside a key (KD-9486) -------------------------------------------------------------------
+BODY = ["AbCd" * 16, "QrSt" * 16, "XyZ0" * 16]  # full-width PEM lines (64), both cases as base64 of random bytes
+JOURNAL = "Dec 07 10:00:00 node-a app[42]: "
+
+
+def test_tail_from_the_middle_of_a_key_masks_its_lines_before_end():
+    window = "\n".join(BODY[1:] + ["Ab12==", "-----END RSA PRIVATE KEY-----", "after"]) + "\n"
+    out, n = gate.redact_counted(window.encode("utf-8"))
+    assert out.decode("utf-8") == "***\n***\n***\n-----END RSA PRIVATE KEY-----\nafter\n" and n == 1
+
+
+def test_a_journal_window_inside_a_key_keeps_the_prefixes_and_masks_the_body():
+    window = "".join(JOURNAL + line + "\n" for line in BODY + ["-----END PRIVATE KEY-----"])
+    out = red(window)
+    assert out == "".join(JOURNAL + line + "\n" for line in ["***"] * 3 + ["-----END PRIVATE KEY-----"])
+
+
+def test_a_run_of_full_width_base64_lines_without_markers_is_masked():
+    """a journal window cut by --until on both sides of the key: no BEGIN, no END."""
+    window = "start\n" + "".join(JOURNAL + line + "\n" for line in BODY) + "end\n"
+    out, n = gate.redact_counted(window.encode("utf-8"))
+    assert out.decode("utf-8") == "start\n" + (JOURNAL + "***\n") * 3 + "end\n" and n == 1
+
+
+@pytest.mark.parametrize("text", [
+    "".join("sha256 %s\n" % ("0123456789abcdef" * 4) for _ in range(5)),  # hex digests: one case only
+    "\n".join(BODY[:2]) + "\nplain line\n" + BODY[2] + "\n",  # two in a row are no run
+    "worker started\nconfiguration loaded\n-----END CERTIFICATE-----\n",  # not a key's end
+])
+def test_text_that_only_looks_like_a_key_body_is_kept(text):
+    data = text.encode("utf-8")
+    assert gate.redact_counted(data) == (data, 0)
+
+
+def test_a_whole_key_is_still_one_masked_place():
+    pem = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(BODY) + "\n-----END PRIVATE KEY-----\nok"  # privacy-scan: allow (fake sample)
+    out, n = gate.redact_counted(pem.encode("utf-8"))
+    assert out == b"-----BEGIN PRIVATE KEY-----***-----END PRIVATE KEY-----\nok" and n == 1
+
+
 def test_pgp_private_key_block_masked():
     out = red("-----BEGIN PGP PRIVATE KEY BLOCK-----\nZmFrZQ==\n-----END PGP PRIVATE KEY BLOCK-----\nok")
     assert "ZmFrZQ" not in out and out.endswith("\nok")

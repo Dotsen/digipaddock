@@ -20,10 +20,12 @@ def _text(name="stage_setup.sh"):
 
 def test_stage_setup_installs_roots_claude_code_of_the_catalog():
     # KD-9474: root's one install for every agent (claude_setup.sh: the pinned build, its sha256), never the base
-    # user's home and never the vendor's install script
+    # user's home and never the vendor's install script; the home's copy an older install left goes (KD-9486)
     text = _text()
     assert 'bash "$REPO/common/install/claude_setup.sh" install' in text
-    assert "install.sh" not in text and ".local/bin/claude" not in text
+    assert "install.sh" not in text
+    assert [ln for ln in text.splitlines() if ".local/bin/claude" in ln] == [
+        "runuser -u \"$base\" -- bash -c 'cd ~ && rm -f -- .local/bin/claude && rm -rf -- .local/share/claude'"]
     assert "DISABLE_AUTOUPDATER=1 /opt/digipaddock-claude/claude --version" in text
 
 

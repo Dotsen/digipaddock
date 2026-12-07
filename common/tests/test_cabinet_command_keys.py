@@ -8,7 +8,7 @@ import pytest
 from cabinet_env import CabinetEnv
 
 from kd import pipeline_config, session_config
-from kd.cabinet import api, commands, continuations, decisions, defers, store
+from kd.cabinet import api, commands, continuations, decisions, defers, sessions_api, store
 from test_cabinet_outcomes import begin, end, finish, question
 from test_cabinet_outcomes import card as new_card
 
@@ -229,6 +229,23 @@ def test_self_signals_on_a_card_count_in_its_continuations_window(cab):
     )  # a continuation waits for the window too
     cab.now = "2026-10-14T11:00:01Z"
     self_signal(cab, "next-hour", record.id, text="[self] the next hour")
+
+
+def test_self_signals_without_a_card_are_limited_per_hour(cab):
+    """KD-9486: a signal without a card has no card's window — the agent's own limit holds it, a repeat of a queued
+    key is still the same command, and the hour moves on."""
+    limit = sessions_api.SELF_SIGNALS_PER_HOUR
+    first = self_signal(cab, "k0", text="[self] look 0")
+    for n in range(1, limit):
+        self_signal(cab, f"k{n}", text=f"[self] look {n}")
+    assert "rate limit" in refused(self_signal, cab, "one-more", text="[self] once more")
+    assert self_signal(cab, "k0", text="[self] look 0")["id"] == first["id"]
+    # another agent's own count is its own; an executor's wake of the agent is not the agent's signal
+    cab.call("digi-sysadmin", {"op": "command.enqueue", "agent": "sysadmin", "text": "[monitor] x", "key": "m1",
+                               "space": "monitor"})
+    cab.call("digi", {"op": "command.enqueue", "agent": "dev", "text": "[boss] look", "key": "b" * 32})
+    cab.now = "2026-10-14T11:00:01Z"
+    self_signal(cab, "next-hour", text="[self] the next hour")
 
 
 # --- (a) the sweep ------------------------------------------------------------------------------------------------

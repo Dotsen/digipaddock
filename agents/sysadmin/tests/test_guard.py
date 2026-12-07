@@ -482,6 +482,35 @@ def test_local_write_into_monitor_state_blocked(command):
     assert guard.decide(command) == guard.MONITOR_WHY
 
 
+# --- a folder's instructions (CLAUDE.md, CLAUDE.local.md, .claude/rules/) are never written from the shell (KD-9486) --
+SYS_WORK = "/srv/digipaddock-agents/sysadmin/work"
+
+
+@pytest.mark.parametrize("command", [
+    f"echo x > {SYS_WORK}/tmp/cards/KD-1/CLAUDE.md",
+    "echo x >> CLAUDE.local.md",
+    f"echo x >{SYS_WORK}/a/CLAUDE.md",
+    f"kd-monitor list | tee {SYS_WORK}/a/CLAUDE.md",
+    f"cp {SYS_WORK}/tmp/x.md {SYS_WORK}/a/CLAUDE.md",
+    f"cp {SYS_WORK}/tmp/CLAUDE.md {SYS_WORK}/a/",              # copied under its own name
+    f"mv {SYS_WORK}/tmp/x.md {SYS_WORK}/a/.claude/rules/x.md",
+    f"sed -i s/a/b/ {SYS_WORK}/a/CLAUDE.md",
+    f"python3 -c \"open('{SYS_WORK}/a/CLAUDE.md', 'w')\"",
+    "jq . x.json | python3 -c 'import sys; open(\"CLAUDE.local.md\", \"w\").write(sys.stdin.read())'",
+])
+def test_a_folders_instructions_are_not_written_from_the_shell(command):
+    assert guard.decide(command) == guard.FOLDER_MEMORY_WHY, command
+
+
+@pytest.mark.parametrize("command", [
+    "kd-monitor list | grep -c P-",
+    f"python3 -c 'print(1)' > {SYS_WORK}/tmp/x.txt",
+    f"grep -n ssh-ro {SYS_WORK}/tmp/notes.md",
+])
+def test_ordinary_local_commands_still_pass(command):
+    assert guard.decide(command) is None, command
+
+
 @pytest.mark.parametrize("command", [
     "kd-monitor list", "kd-monitor ack P-3 --until 2026-10-06T09:00", "kd-monitor accept P-4 --label x",
     "cat /var/lib/digipaddock/monitor/state.json", "ls -l /var/lib/digipaddock/monitor-web",
