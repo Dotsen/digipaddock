@@ -37,6 +37,10 @@
           "report": {"run": ["common/install/card_cleanup_setup.sh", "report"]},
           "other": {"run": ["common/install/card_cleanup_setup.sh", "other"]}
         },
+        "pins": {
+          "lock": {"run": ["common/install/pins_setup.sh", "lock"]},
+          "models": {"run": ["common/install/pins_setup.sh", "models"]}
+        },
         "claude": {
           "parallel-probe": {"run": ["common/install/claude_setup.sh", "parallel-probe", "dev"]}
         },

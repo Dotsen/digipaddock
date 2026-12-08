@@ -36,7 +36,8 @@
     "nginx": "/var/log/nginx/board",
     "devcheck": "/var/log/digipaddock-devcheck",
     "egress": "/var/log/digipaddock-egress",
-    "data": "/var/log/digipaddock-data"
+    "data": "/var/log/digipaddock-data",
+    "pins": "/var/log/digipaddock-pins"
   },
   "private_comm": ["login", "pkexec", "polkitd", "runuser", "sshd", "sshd-session", "su", "sudo", "unix_chkpwd"],
   "private_identifiers": ["login", "pkexec", "polkitd", "runuser", "sshd", "sshd-session", "su", "sudo", "unix_chkpwd"],

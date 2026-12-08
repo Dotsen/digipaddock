@@ -184,6 +184,23 @@ def test_acl_checker_uses_effective_permissions() -> None:
 # --- work/.git: root's empty stub (KD-9541) ----------------------------------------------
 
 
+def _leave_removable(path: Path) -> None:
+    """Every directory under path writable by its owner again, so that an unprivileged user can delete the tree."""
+    for root, dirs, _files in os.walk(path):
+        for name in dirs:
+            entry = os.path.join(root, name)
+            if not os.path.islink(entry):
+                os.chmod(entry, stat.S_IMODE(os.lstat(entry).st_mode) | stat.S_IRWXU)
+
+
+@pytest.fixture(autouse=True)
+def _tree_left_removable(tmp_path: Path):
+    """The stubs are read-only directories with a directory inside, which pytest's cleanup cannot delete: it makes the
+    entry writable but not its parent, gives up and keeps the whole run's temporary tree for good."""
+    yield
+    _leave_removable(tmp_path)
+
+
 @pytest.fixture
 def stub_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     """The test's own user stands in for root: the stub's owner check and chown take it."""
@@ -307,6 +324,18 @@ def test_the_stub_of_another_owner_does_not_match(tmp_path: Path) -> None:
     stub = _work(tmp_path)
     stub.mkdir(mode=0o555)
     assert os.getuid() == 0 or not install_apply._git_stub_matches(str(stub))
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root removes a read-only directory's entries anyway")
+def test_a_stub_tests_tree_is_left_removable(tmp_path: Path, stub_owner: None) -> None:
+    """pytest's own cleanup gives up on the stub and keeps the whole run's temporary tree for good (19 GB on stage,
+    08.12.2026): every module test hands its tree back writable."""
+    stub = _work(tmp_path)
+    _make_stub(stub)
+    with pytest.raises(PermissionError):
+        shutil.rmtree(tmp_path / "work")
+    _leave_removable(tmp_path)
+    shutil.rmtree(tmp_path / "work")
 
 
 # --- work/.claude: root's stub of the sandbox's denied paths (KD-9562) ---------------------------
