@@ -55,6 +55,8 @@ DOUBT_LOGPROB = -1.0  # a trailing segment the model is this unsure of is droppe
 NO_SPEECH = 0.6  # with a doubtful logprob: the model itself says there was no speech
 SPEECH_SLACK = 0.3  # seconds: a segment starting this late after the last speech is not speech
 TAIL_SPAN = 30.0  # seconds: two garbled segments this close are one hallucinated tail
+REVISION_KEY = "whisper_revision"  # of common/install/versions.json
+REVISION_RE = re.compile(r"[0-9a-f]{40}")
 
 
 class Rejected(Exception):
@@ -163,13 +165,25 @@ def apply_synonyms(text: str, synonyms: Mapping[str, Sequence[str]]) -> str:
 # --- transcription ---------------------------------------------------------------------------------------------
 
 
+def pinned_revision(versions_path: str | None) -> str | None:
+    """The model's commit pinned in the version catalog (``whisper_revision``, KD-9627); None — none pinned, the
+    model loads the snapshot its cache's main names."""
+    if not versions_path:
+        return None
+    value = json.loads(Path(versions_path).read_text(encoding="utf-8")).get(REVISION_KEY)
+    if value is not None and not (isinstance(value, str) and REVISION_RE.fullmatch(value)):
+        raise ValueError(f"{versions_path}: {REVISION_KEY} is not a commit")
+    return value
+
+
 def transcribe(
     request: Mapping[str, Any], audio: bytes, *, engine: Any, model: str, models_dir: str, threads: int,
-    beam: int, synonyms: Mapping[str, Sequence[str]], max_seconds: int = SECONDS_MAX,
+    beam: int, synonyms: Mapping[str, Sequence[str]], max_seconds: int = SECONDS_MAX, revision: str | None = None,
 ) -> dict:
     """One recording to the answer's fields. ``engine`` is faster-whisper's surface: ``probe_seconds(bytes) ->
     seconds | None`` (the container's declared length; browser recordings often have none — then the decoded
-    length decides), ``decode_audio``, ``WhisperModel``, ``speech_end(samples) -> seconds | None``."""
+    length decides), ``decode_audio``, ``WhisperModel``, ``speech_end(samples) -> seconds | None``. ``revision`` —
+    the pinned commit of the model, loaded from its own snapshot of the cache."""
     import io
 
     try:
@@ -192,7 +206,7 @@ def transcribe(
         return {"status": "empty", "text": "", "duration": round(duration, 2)}
     whisper = engine.WhisperModel(
         model, device="cpu", compute_type="int8", cpu_threads=threads, download_root=models_dir,
-        local_files_only=True,
+        local_files_only=True, revision=revision,
     )
 
     def fits(text: str) -> bool:  # as faster-whisper encodes an initial prompt
@@ -250,7 +264,7 @@ class FasterWhisper:
 
 def serve(
     stdin: BinaryIO, stdout, *, model: str, models_dir: str, threads: int, beam: int, synonyms_path: str | None,
-    max_seconds: int, engine_factory: Callable[[], Any] = FasterWhisper,
+    max_seconds: int, engine_factory: Callable[[], Any] = FasterWhisper, versions_path: str | None = None,
 ) -> int:
     """Answer one request with one JSON line; the process's temporary folder goes away whatever happens."""
     started = time.monotonic()
@@ -264,7 +278,7 @@ def serve(
             synonyms = load_synonyms(Path(synonyms_path)) if synonyms_path and Path(synonyms_path).is_file() else {}
             answer = transcribe(
                 request, audio, engine=engine_factory(), model=model, models_dir=models_dir, threads=threads,
-                beam=beam, synonyms=synonyms, max_seconds=max_seconds,
+                beam=beam, synonyms=synonyms, max_seconds=max_seconds, revision=pinned_revision(versions_path),
             )
         except Rejected as exc:
             print(f"kd-transcribe: {exc.status}: {exc}", file=sys.stderr)
@@ -292,6 +306,7 @@ def main(
     parser.add_argument("--model", required=True)
     parser.add_argument("--models-dir", required=True)
     parser.add_argument("--synonyms", help="misheard forms of the cabinet's words (JSON)")
+    parser.add_argument("--versions", help="the version catalog: the model's pinned commit (whisper_revision)")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--beam", type=int, default=5)
     parser.add_argument("--max-seconds", type=int, default=SECONDS_MAX)
@@ -306,6 +321,7 @@ def main(
         return serve(
             sys.stdin.buffer, out, model=args.model, models_dir=args.models_dir, threads=args.threads,
             beam=args.beam, synonyms_path=args.synonyms, max_seconds=args.max_seconds, engine_factory=engine_factory,
+            versions_path=args.versions,
         )
     finally:
         sys.stdout = python_stdout

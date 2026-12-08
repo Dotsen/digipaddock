@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ HS = REPO / "common" / "hindsight"
 BASH = next((c for c in (r"C:\Program Files\Git\bin\bash.exe", shutil.which("bash")) if c and Path(c).exists()), None)
 
 
-RESTART_HINDSIGHT = ('[ "$env_added" = 0 ] && [ "$pg_changed" = 0 ] '
+RESTART_HINDSIGHT = ('[ "$env_added" = 0 ] && [ "$pg_changed" = 0 ] && [ "$venv_changed" = 0 ] '
                      '|| systemctl restart hindsight-api.service hindsight-worker.service')
 
 
@@ -24,6 +25,12 @@ def _text():
 
 def _function(name):
     return _text().split(f"\n{name}() {{\n", 1)[1].split("\n}\n", 1)[0]
+
+
+def _definition(name):
+    """A function's whole definition, a one-line one too."""
+    one = re.search(rf"^{name}\(\) \{{ .*\}}$", _text(), re.M)
+    return one.group(0) if one else f"{name}() {{\n{_function(name)}\n}}"
 
 
 def _mode(mode):
@@ -52,8 +59,10 @@ def test_usage_and_root_only():
 
 def test_install_keeps_an_existing_server():
     install = _function("install_all")
-    # the password, the tenant key and the venv are made once: a server that has them keeps them
-    assert '[ -x "$VENV/bin/hindsight-api" ] || make_venv' in install
+    # the password, the tenant key and the venv are made once: a server that has them keeps them (a venv of a lock:
+    # until the lock changes, test_a_new_lock_builds_a_new_venv_and_keeps_the_old)
+    assert '[ -x "$VENV/bin/hindsight-api" ] || make_venv "$OPT/venv-$api"' in _function("ensure_venv")
+    assert install.index("ensure_venv") < install.index("warm_models")
     assert '[ -f "$ENV" ] || write_env' in install
     # its one restart is for new env or role settings (test_install_restarts_nothing_on_an_installed_server)
     install = install.replace(RESTART_HINDSIGHT, "")
@@ -93,7 +102,7 @@ def test_install_finishes_a_server_left_half_made():
     warm = _function("warm_models")
     # models in the cache load offline; only a missing one goes to the network
     assert warm.index("HF_HUB_OFFLINE=1") < warm.index("HF_HUB_OFFLINE=0")
-    assert "&& return 0" in warm
+    assert '>/dev/null 2>&1 \\\n    || runuser -u "$base" -- env HOME="$home" HF_HUB_OFFLINE=0' in warm
 
 
 def test_install_restarts_nothing_on_an_installed_server():
@@ -117,9 +126,9 @@ def test_versions_come_from_the_catalog():
     assert not re.search(r"postgresql@1[0-9]|/postgresql/1[0-9]/", text)
     for key in ("postgresql", "hindsight_api", "torch"):
         assert f"version {key})" in text, key
-    venv = _function("make_venv")
+    venv = _function("venv_packages")
     assert '"torch==$torch"' in venv and '"hindsight-api==$api"' in venv
-    assert "--index-url https://download.pytorch.org/whl/cpu" in venv
+    assert '--index-url "$TORCH_INDEX"' in venv and "TORCH_INDEX=https://download.pytorch.org/whl/cpu\n" in text
 
 
 def test_env_is_written_0600_atomically():
@@ -646,3 +655,173 @@ def test_a_shared_folder_an_agent_made_its_own_is_named(tmp_path):
     conf.write_text(conf.read_text(encoding="utf-8").replace(f" {me} {me} 10d", " kd-nobody-here kd-nobody-here 10d"),
                     encoding="utf-8")
     assert off() == [f"{cache}: expected kd-nobody-here's with mode 1777"]  # another owner's
+
+
+# --- the hash lock and the models' commits (KD-9627) ----------------------------------------------------------------
+
+VENV_HARNESS = r"""set -euo pipefail
+LOG=$1 OPT=$2 LOCK=$3
+VENV=$OPT/venv api=1.1.0 torch=2.14.1 TORCH_INDEX=https://download.pytorch.org/whl/cpu
+install() { :; }
+chmod() { :; }
+python3() {
+  echo "python3 $*" >> "$LOG"
+  local dir=${@: -1}
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\necho "pip $*" >> "%s"\nexit 0\n' "$LOG" > "$dir/bin/pip"
+  printf '#!/bin/sh\n' > "$dir/bin/hindsight-api"
+  command chmod 0755 "$dir/bin/pip" "$dir/bin/hindsight-api"
+}
+"""
+
+
+def _venv_run(tmp_path, call="ensure_venv; echo venv_changed=$venv_changed"):
+    opt = tmp_path / "opt"
+    opt.mkdir(exist_ok=True)
+    script = tmp_path / "venv.sh"
+    script.write_text(VENV_HARNESS + "venv_changed=0\n" + "".join(
+        _definition(name) + "\n" for name in ("locked", "lock_venv", "venv_packages", "make_venv",
+                                              "ensure_venv")) + call + "\n",
+        encoding="utf-8", newline="\n")
+    proc = subprocess.run([BASH, str(script), str(tmp_path / "log"), str(opt), str(tmp_path / "lock.txt")],
+                          capture_output=True, text=True, timeout=60)
+    log = (tmp_path / "log").read_text(encoding="utf-8") if (tmp_path / "log").exists() else ""
+    (tmp_path / "log").unlink(missing_ok=True)
+    return proc, log, opt
+
+
+def _lock_venv_name(lock: Path) -> str:
+    import hashlib
+
+    return "venv-1.1.0-" + hashlib.sha256(lock.read_bytes()).hexdigest()[:12]
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_without_a_lock_the_venv_is_made_once_as_before(tmp_path):
+    proc, log, opt = _venv_run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    pip = [line for line in log.splitlines() if line.startswith("pip ")]
+    assert pip[0] == "pip install -q --disable-pip-version-check --no-input --upgrade pip"
+    assert "torch==2.14.1" in pip[1] and "hindsight-api==1.1.0" in pip[2] and "--require-hashes" not in log
+    assert (opt / "venv").resolve() == (opt / "venv-1.1.0").resolve() and "venv_changed=0" in proc.stdout
+    proc, log, _ = _venv_run(tmp_path)  # a server that has one keeps it
+    assert log == "" and "venv_changed=0" in proc.stdout
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_a_lock_builds_its_venv_from_the_lock_alone(tmp_path):
+    lock = tmp_path / "lock.txt"
+    lock.write_text("torch==2.14.1+cpu \\\n    --hash=sha256:" + "1" * 64 + "\n", encoding="utf-8")
+    proc, log, opt = _venv_run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    pip = [line for line in log.splitlines() if line.startswith("pip ")]
+    assert pip == [
+        "pip install -q --disable-pip-version-check --no-input --require-hashes --only-binary=:all: --no-deps "
+        f"--index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -r {lock}",
+        "pip check --disable-pip-version-check",
+    ]  # no --upgrade pip, no resolver
+    assert (opt / "venv").resolve() == (opt / _lock_venv_name(lock)).resolve()
+    assert "venv_changed=0" in proc.stdout  # a first venv: the services start on it, nothing to restart
+    proc, log, _ = _venv_run(tmp_path)
+    assert log == "" and "venv_changed=0" in proc.stdout  # the same lock: kept
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_a_new_lock_builds_a_new_venv_and_keeps_the_old(tmp_path):
+    lock = tmp_path / "lock.txt"
+    _venv_run(tmp_path)  # a venv made before the lock
+    lock.write_text("x==1 \\\n    --hash=sha256:" + "1" * 64 + "\n", encoding="utf-8")
+    proc, _, opt = _venv_run(tmp_path)
+    assert "venv_changed=1" in proc.stdout  # the running services restart on the new one
+    first = opt / _lock_venv_name(lock)
+    lock.write_text("x==2 \\\n    --hash=sha256:" + "2" * 64 + "\n", encoding="utf-8")
+    proc, _, _ = _venv_run(tmp_path)
+    assert "venv_changed=1" in proc.stdout
+    assert (opt / "venv").resolve() == (opt / _lock_venv_name(lock)).resolve()
+    assert first.is_dir() and (opt / "venv-1.1.0").is_dir()  # a rollback is the link back
+
+
+def test_the_restart_covers_a_new_venv():
+    assert RESTART_HINDSIGHT in _function("install_all")
+    assert "\nvenv_changed=0\n" in _text() and "[ ! -e \"$VENV\" ] || venv_changed=1" in _function("ensure_venv")
+
+
+def test_check_wants_the_locks_venv_and_warns_without_a_lock():
+    check = _function("check")
+    assert 'problems+=("$VENV is not the venv of the lock $LOCK' in check
+    assert 'unpinned+=("no hash lock $LOCK for this machine' in check
+    # said only once the check passes, as a warning
+    assert check.index("exit 1") < check.index("printf 'hindsight: warning — %s\\n' \"${unpinned[@]}\"")
+    assert "LOCK=$HS/requirements-$(uname -m).txt\n" in _text()
+
+
+def test_lock_changes_nothing_on_the_host():
+    lock = _function("build_lock")
+    assert "mktemp -d" in lock and "trap \"rm -rf '$tmp'\" EXIT" in lock
+    assert '$VENV' not in lock and "$OPT" not in lock and "systemctl" not in lock and "runuser" not in lock
+    assert 'venv_packages "$tmp/venv"' in lock  # the same pip calls as a venv without a lock
+    assert ('kd_wheel_lock "$tmp/venv" "$tmp" "$(uname -m)" -- --index-url "$TORCH_INDEX" '
+            "--extra-index-url https://pypi.org/simple") in lock
+    assert _mode("lock").strip() == "build_lock" and _mode("models").strip() == "models"
+
+
+def test_the_units_load_the_models_offline():
+    for unit in ("hindsight-api.service", "hindsight-worker.service"):
+        env = next(line for line in (HS / unit).read_text(encoding="utf-8").splitlines()
+                   if line.startswith("Environment=PATH="))
+        assert " HF_HUB_OFFLINE=1" in env, unit
+
+
+def test_install_fetches_the_pinned_commits_and_pins_the_caches_main():
+    warm = _function("warm_models")
+    assert "SentenceTransformer(sys.argv[1], revision=sys.argv[3] or None)" in warm
+    assert "CrossEncoder(sys.argv[2], revision=sys.argv[4] or None)" in warm
+    assert '[ -z "$emb_rev" ] || as_cache_owner pin "$(hf_cache)" "$emb" "$emb_rev"' in warm
+    assert '[ -z "$rer_rev" ] || as_cache_owner pin "$(hf_cache)" "$rer" "$rer_rev"' in warm
+    assert warm.index("HF_HUB_OFFLINE=0") < warm.index("as_cache_owner pin")
+    # the base user's cache is written by the base user only
+    assert 'runuser -u "$base" -- /usr/bin/python3 -I "$PIN" "$@"' in _definition("as_cache_owner")
+
+
+def _models_run(tmp_path, call, pins):
+    from kd import model_pin
+
+    cache = tmp_path / "hub"
+    for repo, main in (("org/emb", "a" * 40), ("org/rer", "b" * 40)):
+        model = model_pin.folder(cache, repo)
+        (model / "refs").mkdir(parents=True)
+        (model / "refs" / "main").write_text(main, encoding="ascii")
+        (model / "snapshots" / main).mkdir(parents=True)
+    env = tmp_path / "env"
+    env.write_text("HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL=org/emb\nHINDSIGHT_API_RERANKER_LOCAL_MODEL=org/rer\n",
+                   encoding="utf-8")
+    script = "\n".join([
+        "set -euo pipefail", f"ENV='{env}'", "problems=() unpinned=()",
+        f"hf_cache() {{ echo '{cache}'; }}",
+        f"as_cache_owner() {{ '{sys.executable}' -I '{REPO / 'common' / 'kd' / 'model_pin.py'}' \"$@\"; }}",
+        "version() { case $1 in " + " ".join(f"{k}) echo '{v}' ;;" for k, v in pins.items()) + " *) echo ;; esac; }",
+        *(_definition(name) for name in ("env_value", "model_of", "models", "check_models")),
+        call,
+    ])
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_models_prints_the_commits_the_cache_loads(tmp_path):
+    proc = _models_run(tmp_path, "models", {})
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [f"hindsight_embeddings_revision {'a' * 40} org/emb",
+                                        f"hindsight_reranker_revision {'b' * 40} org/rer"]
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_check_fails_when_the_server_would_load_another_snapshot(tmp_path):
+    call = 'check_models; printf "P %s\\n" "${problems[@]}"; printf "U %s\\n" "${unpinned[@]}"'
+    proc = _models_run(tmp_path, call, {"hindsight_embeddings_revision": "a" * 40,
+                                        "hindsight_reranker_revision": "b" * 40})
+    assert proc.returncode == 0 and proc.stdout.split() == ["P", "U"], proc.stdout + proc.stderr
+    proc = _models_run(tmp_path / "2", call, {"hindsight_embeddings_revision": "c" * 40})
+    lines = proc.stdout.splitlines()
+    assert lines[0] == (f"P org/emb: the cache loads {'a' * 40}, the version catalog pins {'c' * 40} — "
+                        "hindsight_setup.sh install fetches and pins it")
+    assert lines[1].startswith("U the reranker model org/rer has no pinned commit")

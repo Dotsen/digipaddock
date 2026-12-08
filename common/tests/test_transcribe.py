@@ -121,11 +121,43 @@ def test_the_model_is_loaded_offline_and_asked_not_to_continue_its_own_text():
     engine = Engine([seg("Привет.")])
     ask(engine, header={"language": "en", "vocab": {"agents": ["dev", "boss"], "cards": ["KD-1", "KD-2"]}})
     assert engine.models == [("medium", {"device": "cpu", "compute_type": "int8", "cpu_threads": 4,
-                                         "download_root": "/models", "local_files_only": True})]
+                                         "download_root": "/models", "local_files_only": True, "revision": None})]
     options = engine.options
     assert options["language"] == "en" and options["beam_size"] == 5 and options["vad_filter"] is True
     assert options["condition_on_previous_text"] is False and options["hallucination_silence_threshold"] == 2.0
     assert options["initial_prompt"] == "Агенты: dev, boss. Карточки: KD-1, KD-2."
+
+
+def test_the_model_loads_the_commit_the_catalog_pins(tmp_path, monkeypatch):
+    """KD-9627: the unit names the version catalog; its whisper_revision is the snapshot the model loads."""
+    rev = "a" * 40
+    versions = tmp_path / "versions.json"
+    versions.write_text(json.dumps({"schema_version": 1, "whisper_revision": rev}), encoding="utf-8")
+    engine = Engine([seg("Ок.")])
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(b'{"language": "ru"}\nseconds=2')))
+    assert tr.main(["--model", "medium", "--models-dir", "/m", "--versions", str(versions)],
+                   engine_factory=lambda: engine, guard_stdout=False) == 0
+    assert engine.models[0][1]["revision"] == rev and engine.models[0][1]["local_files_only"] is True
+    versions.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")  # none pinned: main, as before
+    assert tr.pinned_revision(str(versions)) is None and tr.pinned_revision(None) is None
+    versions.write_text(json.dumps({"whisper_revision": "main"}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        tr.pinned_revision(str(versions))
+    # a catalog it cannot read is the model's failure: the caller gets "error", never another snapshot
+    answer = json.loads(_serve_with_versions(engine, str(versions)))
+    assert answer["status"] == "error"
+
+
+def _serve_with_versions(engine, versions):
+    stdout = io.StringIO()
+    tr.serve(io.BytesIO(b'{"language": "ru"}\nseconds=2'), stdout, model="medium", models_dir="/m", threads=4,
+             beam=5, synonyms_path=None, max_seconds=300, engine_factory=lambda: engine, versions_path=versions)
+    return stdout.getvalue()
+
+
+def test_the_unit_names_the_version_catalog():
+    unit = (Path(tr.__file__).resolve().parents[1] / "systemd" / "digipaddock-transcribe@.service").read_text("utf-8")
+    assert "--versions /opt/digipaddock/common/install/versions.json" in unit
 
 
 def test_the_hint_keeps_within_the_prompt_tokens(monkeypatch):

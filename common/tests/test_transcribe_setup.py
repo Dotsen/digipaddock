@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import socket
@@ -173,6 +174,96 @@ def test_lock_hashes_every_frozen_wheel(tmp_path):
 def test_lock_is_all_or_nothing(tmp_path, frozen):
     with pytest.raises(ValueError):
         transcribe_lock.lock(frozen, tmp_path)
+
+
+FAKE_PIP = r"""#!/bin/sh
+# freeze: what the scratch venv holds; download: a wheel per requirement for the machine of the last --platform
+case "$1" in
+  freeze) printf 'pip==24.0\nfoo==1.0\nbar-baz==2.0\n' ;;
+  download)
+    dir= arch= req=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -d) dir=$2; shift ;;
+        -r) req=$2; shift ;;
+        --platform) case "$2" in *x86_64) arch=x86_64 ;; *aarch64) arch=aarch64 ;; esac; shift ;;
+      esac
+      shift
+    done
+    mkdir -p "$dir"
+    echo "download $arch" >> "$(dirname "$0")/../log"
+    while IFS='=' read -r name _ version; do
+      [ "$name" = "${FAIL:-none}" ] && exit 1
+      printf '%s %s' "$name" "$arch" > "$dir/$(echo "$name" | tr - _)-$version-py3-none-manylinux_$arch.whl"
+    done < "$req"
+    ;;
+esac
+"""
+
+
+def _wheel_lock(tmp_path, *args, **env):
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "pip").write_text(FAKE_PIP, encoding="utf-8", newline="\n")
+    (venv / "bin" / "pip").chmod(0o755)
+    (venv / "bin" / "python").symlink_to(shutil.which("python3"))
+    work = tmp_path / "work"
+    work.mkdir()
+    script = tmp_path / "lock.sh"
+    script.write_text(
+        f'set -euo pipefail\n. "{(ROOT / "common" / "install" / "lib" / "wheel_lock.sh").as_posix()}"\n'
+        f'kd_wheel_lock "{venv.as_posix()}" "{work.as_posix()}" {" ".join(args)}\n', encoding="utf-8", newline="\n")
+    proc = subprocess.run([BASH, str(script)], capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+    log = (venv / "log").read_text(encoding="utf-8") if (venv / "log").exists() else ""
+    return proc, log
+
+
+@pytest.mark.skipif(BASH is None or shutil.which("python3") is None, reason="no bash")
+def test_the_shared_lock_builder_hashes_each_machines_wheels(tmp_path):
+    """KD-9627: develop_setup.sh lock and hindsight_setup.sh lock build their locks as this one is built."""
+    proc, log = _wheel_lock(tmp_path, "x86_64", "aarch64", "--", "--extra-index-url", "https://pypi.org/simple")
+    assert proc.returncode == 0, proc.stderr
+    assert log.splitlines() == ["download x86_64", "download aarch64"]
+    digest = {(name, arch): hashlib.sha256(f"{name} {arch}".encode()).hexdigest()
+              for name in ("foo", "bar-baz") for arch in ("x86_64", "aarch64")}
+    lines = proc.stdout.splitlines()
+    assert lines[0] == "bar-baz==2.0 \\" and "pip==" not in proc.stdout  # pip itself is the venv's
+    for name in ("foo", "bar-baz"):
+        for arch in ("x86_64", "aarch64"):
+            assert f"--hash=sha256:{digest[(name, arch)]}" in proc.stdout
+    proc, _ = _wheel_lock(tmp_path / "again", "x86_64", FAIL="foo")
+    assert proc.returncode != 0 and "foo==" not in proc.stdout  # all or nothing
+
+
+def test_the_shared_lock_builder_passes_the_extra_options_to_download():
+    lib = (ROOT / "common" / "install" / "lib" / "wheel_lock.sh").read_text(encoding="utf-8")
+    assert "freeze --all" in lib and "grep -v -i '^pip=='" in lib
+    assert '--python-version "$py" --implementation cp --abi "cp$py" "${platforms[@]}" "$@"' in lib
+    assert "seq 17 39" in lib and '--platform "manylinux2014_$arch"' in lib
+
+
+# --- model revision --------------------------------------------------------------------------------------------------
+
+
+def test_the_pinned_revision_goes_to_every_load():
+    """KD-9627: versions.json's whisper_revision reaches the install's download, the check's offline load and (by
+    the unit's --versions) the executor; none pinned — main, as before."""
+    assert 'REVISION=$(/usr/bin/python3 -I "$REPO/common/kd/install_catalog.py" version whisper_revision)' in TEXT
+    load = TEXT.split("load_model() {", 1)[1].split("\n}", 1)[0]
+    assert "local_files_only=True, revision=sys.argv[3] or None" in load and '"$MODEL" "$MODELS" "$REVISION"' in load
+    install = TEXT.split("install_all() {", 1)[1].split("\n}", 1)[0]
+    assert 'download_root=sys.argv[2], revision=sys.argv[3] or None)' in install
+    assert '"$MODEL" "$MODELS" "$REVISION"' in install
+    unit = (SYSTEMD / "digipaddock-transcribe@.service").read_text(encoding="utf-8")
+    assert "--versions /opt/digipaddock/common/install/versions.json" in unit
+
+
+def test_models_prints_the_caches_commits_and_changes_nothing():
+    models = _mode("models")
+    assert '/usr/bin/python3 -I "$REPO/common/kd/model_pin.py" list "$MODELS"' in models
+    assert 'echo "whisper_revision $rev $repo"' in models
+    for banned in ("rm ", "install ", "chmod", "chown", "pip", "systemctl"):
+        assert banned not in models, banned
 
 
 # --- the socket client ---------------------------------------------------------------------------------------------

@@ -3,13 +3,15 @@
 common/install/versions.json pins what an install takes from outside the distribution (Claude Code and the sha256
 of its release binary per architecture, Node's major, Hindsight and its torch, PostgreSQL and pgvector, the Hindsight
 client plugin, osv-scanner and the sha256 of its release binary per architecture, the Antigravity CLI and the sha512
-of its release archive per architecture); a host is checked against it.
+of its release archive per architecture), and maybe the Hugging Face commits of the models; a host is checked
+against it.
 common/install/secrets.json lists the files only the owner can fill (forge tokens, the optional Telegram copy of
 critical alerts): path, owner, mode, the installer that checks it, the roles or components that want it, the file's
 format and where its value comes from. Paths and owners carry naming tokens (@forge@, @host:<key>@) — secrets()
 resolves them for this host. Generated files (the Hindsight env, VAPID keys) are not here: their installer makes them.
 
-    python3 -I common/kd/install_catalog.py version <key>     -> the pinned value; 2 — unknown key
+    python3 -I common/kd/install_catalog.py version <key>     -> the pinned value (nothing for a revision not pinned);
+                                                                  2 — unknown key
     python3 -I common/kd/install_catalog.py secrets           -> JSON list of this host's secrets
 """
 
@@ -29,6 +31,10 @@ SECRETS = INSTALL / "secrets.json"
 VERSION_KEYS = ("claude_code", "claude_code_sha256_amd64", "claude_code_sha256_arm64", "node_major", "hindsight_api",
                 "torch", "postgresql", "pgvector_min", "hindsight_plugin", "osv_scanner", "osv_scanner_sha256_amd64",
                 "osv_scanner_sha256_arm64", "agy", "agy_sha512_amd64", "agy_sha512_arm64")
+# The Hugging Face commits the models load at (KD-9627): Whisper's (transcribe_setup.sh, kd-transcribe) and Hindsight's
+# two (hindsight_setup.sh). Each may be absent — that model loads its repository's main, as before the pin.
+REVISION_KEYS = ("whisper_revision", "hindsight_embeddings_revision", "hindsight_reranker_revision")
+REVISION_RE = re.compile(r"[0-9a-f]{40}")
 UNIT_RE = re.compile(r"[a-z0-9][a-z0-9@._-]*\.service")
 _SECRET_KEYS = {"name", "path", "owner", "group", "mode", "needed_by", "check", "wanted_by", "format", "how"}
 _OPTIONAL_KEYS = {"restart"}
@@ -60,14 +66,18 @@ def _read(path):
 
 
 def versions(path=None) -> dict:
-    """The pinned versions: exactly VERSION_KEYS, each a non-empty string."""
+    """The pinned versions: exactly VERSION_KEYS, each a non-empty string, and any of REVISION_KEYS, each a commit."""
     source = path or VERSIONS
     data = _read(source)
     if not isinstance(data, dict) or data.get("schema_version") != 1:
         raise CatalogError("{}: expected {{schema_version: 1, ...}}".format(source))
     data = {k: v for k, v in data.items() if k != "schema_version"}
-    if set(data) != set(VERSION_KEYS) or not all(isinstance(v, str) and v for v in data.values()):
+    required = {k: v for k, v in data.items() if k not in REVISION_KEYS}
+    if set(required) != set(VERSION_KEYS) or not all(isinstance(v, str) and v for v in required.values()):
         raise CatalogError("{}: expected exactly {} as strings".format(source, ", ".join(VERSION_KEYS)))
+    for key in set(data) & set(REVISION_KEYS):
+        if not isinstance(data[key], str) or not REVISION_RE.fullmatch(data[key]):
+            raise CatalogError("{}: {} is a commit, 40 lower-case hex".format(source, key))
     return data
 
 
@@ -106,6 +116,8 @@ def main(argv) -> int:
     try:
         if len(argv) == 2 and argv[0] == "version":
             pinned = versions()
+            if argv[1] in REVISION_KEYS and argv[1] not in pinned:
+                return 0  # not pinned yet: nothing printed, the model loads its main
             if argv[1] not in pinned:
                 print("unknown version key {!r}".format(argv[1]), file=sys.stderr)
                 return 2

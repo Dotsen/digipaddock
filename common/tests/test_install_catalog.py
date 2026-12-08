@@ -38,6 +38,38 @@ def test_versions_has_exactly_the_pinned_keys(tmp_path):
         install_catalog.versions(str(tmp_path / "v.json"))
 
 
+def test_the_models_revisions_are_optional_commits(tmp_path, monkeypatch, capsys):
+    """KD-9627: the three model revisions may be absent (the model loads its main) or a commit; ``version`` of an
+    absent one prints nothing and succeeds, so the installers work on every merge before and after the pins."""
+    base = json.loads((REPO / "common" / "install" / "versions.json").read_text(encoding="utf-8"))
+    base = {k: v for k, v in base.items() if k not in install_catalog.REVISION_KEYS}
+    path = tmp_path / "v.json"
+    path.write_text(json.dumps(base), encoding="utf-8")
+    assert not set(install_catalog.versions(str(path))) & set(install_catalog.REVISION_KEYS)
+    monkeypatch.setattr(install_catalog, "VERSIONS", path)
+    assert install_catalog.main(["version", "whisper_revision"]) == 0 and capsys.readouterr().out == ""
+    assert install_catalog.main(["version", "docker"]) == 2
+    pinned = dict(base, whisper_revision="0" * 40, hindsight_reranker_revision="f" * 40)
+    path.write_text(json.dumps(pinned), encoding="utf-8")
+    assert install_catalog.versions(str(path))["whisper_revision"] == "0" * 40
+    assert install_catalog.main(["version", "hindsight_reranker_revision"]) == 0
+    assert capsys.readouterr().out == "f" * 40 + "\n"
+    for bad in ("main", "F" * 40, "0" * 39, 1):
+        path.write_text(json.dumps(dict(base, hindsight_embeddings_revision=bad)), encoding="utf-8")
+        with pytest.raises(install_catalog.CatalogError):
+            install_catalog.versions(str(path))
+    assert install_catalog.REVISION_KEYS == ("whisper_revision", "hindsight_embeddings_revision",
+                                             "hindsight_reranker_revision")
+
+
+def test_the_repositorys_catalog_reads_every_key():
+    pinned = install_catalog.versions()
+    for key in (*install_catalog.VERSION_KEYS, *install_catalog.REVISION_KEYS):
+        proc = subprocess.run([sys.executable, "-I", str(REPO / "common" / "kd" / "install_catalog.py"), "version", key],
+                              capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0 and proc.stdout.strip() == pinned.get(key, ""), (key, proc.stderr)
+
+
 def test_secrets_render_host_accounts():
     by = {s.name: s for s in install_catalog.secrets(host=HOST, prefix="digi")}
     assert set(by) == {"forge-dev", "forge-merge", "review", "devcheck", "claude-token", "pult",

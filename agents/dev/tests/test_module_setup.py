@@ -353,6 +353,8 @@ def test_venv_matches_agent_launch() -> None:
 HARNESS = r"""set -euo pipefail
 LOG=$1 VENV=$2 REPO=$3 STEP=${4:-build_venv}
 STAMP=$VENV/.kd-requirements.sha256
+DEV_LOCK=$REPO/requirements-dev-lock.txt
+CABINET_LOCKS=("$REPO/common/cabinet/requirements-build.txt" "$REPO/common/cabinet/requirements.txt")
 install() { echo "install $*" >> "$LOG"; }
 chown() { echo "chown $*" >> "$LOG"; }
 chmod() { echo "chmod $*" >> "$LOG"; }
@@ -383,6 +385,8 @@ def _run_build_venv(tmp_path: Path, step: str = "build_venv", **env: str):
     script = tmp_path / "step.sh"
     script.write_text(
         HARNESS
+        + re.search(r"^locked\(\) \{.*\n", DEVELOP, re.M).group(0)
+        + _function(DEVELOP, "requirements_sha")
         + _function(DEVELOP, "build_venv")
         + _function(DEVELOP, "venv_current")
         + 'eval "$STEP"\necho done >> "$LOG"\n',
@@ -488,6 +492,97 @@ def test_reinstall_keeps_a_current_venv_and_rebuilds_on_new_requirements(
     )
     _run_build_venv(tmp_path, "venv_current || build_venv")
     assert builds() == 4  # a changed web lock rebuilds too
+
+
+LOCK_LINE = "pytest==9.0.1 \\\n    --hash=sha256:" + "1" * 64 + "\n"
+
+
+@pytest.mark.skipif(BASH is None, reason="no working bash")
+def test_with_the_lock_the_tools_are_its_packages_alone(tmp_path: Path) -> None:
+    """KD-9627: with requirements-dev-lock.txt the tools come from it only — by hash, wheels only, no resolver, no
+    --upgrade —, the venv is built afresh, and pip check proves the tools and the web lock agree."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "requirements-dev-lock.txt").write_text(LOCK_LINE, encoding="utf-8")
+    venv = tmp_path / "venv-root" / "dev"
+    (venv / "lib").mkdir(parents=True)
+    (venv / "lib" / "left-over").write_text("", encoding="utf-8")
+    proc, log, venv_path = _run_build_venv(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert not (venv / "lib" / "left-over").exists()  # a fresh venv
+    pip = [ln for ln in log.splitlines() if ln.startswith("pip ")]
+    assert pip[0] == (f"pip install --quiet --disable-pip-version-check --no-input --require-hashes "
+                      f"--only-binary=:all: --no-deps -r {repo.as_posix()}/requirements-dev-lock.txt")
+    assert "--upgrade" not in log and "requirements-dev.txt" not in log
+    assert pip[-1] == "pip check --disable-pip-version-check"
+    assert [ln.rsplit(" -r ", 1)[1] for ln in pip[1:3]] == [
+        f"{repo.as_posix()}/common/cabinet/requirements-build.txt", f"{repo.as_posix()}/common/cabinet/requirements.txt"]
+    # the stamp keys the venv by the lock too: a new lock rebuilds it
+    proc, _, _ = _run_build_venv(tmp_path, "venv_current || build_venv")
+    assert log.count("python3 -m venv") == 1
+    (repo / "requirements-dev-lock.txt").write_text(LOCK_LINE.replace("9.0.1", "9.0.2"), encoding="utf-8")
+    _, log, _ = _run_build_venv(tmp_path, "venv_current || build_venv")
+    assert log.count("python3 -m venv") == 2
+
+
+@pytest.mark.skipif(BASH is None, reason="no working bash")
+def test_a_venv_whose_tools_disagree_with_the_web_lock_is_not_built(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "requirements-dev-lock.txt").write_text(LOCK_LINE, encoding="utf-8")
+    script = tmp_path / "pipcheck.sh"
+    # pip check fails: the stamp is not written, the install says so
+    harness = HARNESS.replace('exit ${KD_PIP_RC:-0}', 'case "$1" in check) exit 1;; esac; exit 0')
+    script.write_text(
+        harness + re.search(r"^locked\(\) \{.*\n", DEVELOP, re.M).group(0) + _function(DEVELOP, "requirements_sha")
+        + _function(DEVELOP, "build_venv") + "build_venv\n", encoding="utf-8", newline="\n")
+    stamp = tmp_path / "venv-root" / "dev" / ".kd-requirements.sha256"
+    proc = subprocess.run([BASH, str(script), (tmp_path / "log2.txt").as_posix(), (tmp_path / "venv-root" / "dev").as_posix(),
+                           repo.as_posix()], capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 1 and "is not built" in proc.stderr
+    assert not stamp.exists()
+
+
+def test_without_the_lock_the_install_is_as_before_and_check_warns() -> None:
+    build = _function(DEVELOP, "build_venv")
+    assert 'local tools=(--upgrade -r "$REPO/requirements-dev.txt") verify=true' in build
+    assert build.index("if locked; then") < build.index('rm -rf "$VENV"')
+    check = _function(DEVELOP, "check")
+    assert 'echo "git.develop: warning — no hash lock $DEV_LOCK' in check
+    # a warning, not a problem: said after the problems' exit
+    assert check.index("exit 1") < check.index("if ! locked; then")
+    assert "git.develop: warning — $VENV is not built from $DEV_LOCK" in check
+
+
+def test_lock_changes_nothing_on_the_host() -> None:
+    lock = _function(DEVELOP, "build_lock")
+    assert "mktemp -d" in lock and "trap \"rm -rf '$tmp'\" EXIT" in lock
+    assert "$VENV" not in lock and "$STAMP" not in lock and "runuser" not in lock
+    # a scratch venv without the system's packages; the web lock's versions as constraints; both machines' wheels
+    assert 'python3 -m venv "$tmp/venv"' in lock and "--system-site-packages" not in lock
+    assert '-c "$tmp/constraints.txt" -r "$REPO/requirements-dev.txt"' in lock and "--only-binary=:all:" in lock
+    assert 'kd_wheel_lock "$tmp/venv" "$tmp" x86_64 aarch64' in lock
+    assert _mode(DEVELOP, "lock").strip() == "build_lock"
+
+
+@pytest.mark.skipif(BASH is None, reason="no working bash")
+def test_the_lock_takes_the_web_locks_versions_as_constraints(tmp_path: Path) -> None:
+    sed = next(ln.strip() for ln in _function(DEVELOP, "build_lock").splitlines() if ln.strip().startswith("sed "))
+    lock = tmp_path / "web.txt"
+    lock.write_text("# header\nanyio==4.12.0 \\\n    --hash=sha256:00\n    # via httpx\nhttpx==0.28.1 ; python_version >= '3.9' \\\n"
+                    "    --hash=sha256:11\n", encoding="utf-8")
+    script = tmp_path / "c.sh"
+    script.write_text(f'CABINET_LOCKS=("{lock.as_posix()}")\ntmp={tmp_path.as_posix()}\n{sed}\ncat "$tmp/constraints.txt"\n',
+                      encoding="utf-8", newline="\n")
+    proc = subprocess.run([BASH, str(script)], capture_output=True, encoding="utf-8", timeout=30)
+    assert proc.stdout.splitlines() == ["anyio==4.12.0", "httpx==0.28.1"], proc.stderr
+
+
+@pytest.mark.skipif(BASH is None, reason="no working bash")
+@pytest.mark.parametrize("args", [["lock", "dev"], ["install", "dev"], ["check", "dev", "digi-dev", "x"]])
+def test_lock_takes_no_agent_and_install_takes_both(args: list[str]) -> None:
+    proc = subprocess.run([BASH, str(INSTALL / "develop_setup.sh"), *args], capture_output=True, text=True)
+    assert proc.returncode == 2 and "| lock" in proc.stderr
 
 
 @pytest.mark.skipif(BASH is None, reason="no working bash")
