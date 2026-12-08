@@ -73,6 +73,39 @@ def test_exact_root_forms_go_through_sudo(raw):
     assert gate.check(raw) == gate.Plan(raw.split(), True)
 
 
+# The disk's directories by size (KD-9625): two forms per directory, one file system, two levels at most.
+DU_DIRS = ("/", "/home", "/srv", "/var", "/var/lib", "/tmp", "/root")
+DU_FORMS = [("du", "-sh", "-x", d) for d in DU_DIRS] + [("du", "-h", "--max-depth=2", "-x", d) for d in DU_DIRS]
+
+
+def test_the_root_du_forms_are_exactly_fourteen():
+    du = [form for form in gate.SUDO_EXACT if form[0] == "du" and "/var/lib/mysql" not in form]
+    assert sorted(du) == sorted(DU_FORMS)
+
+
+@pytest.mark.parametrize("form", DU_FORMS)
+def test_root_du_forms_go_through_sudo(form):
+    assert gate.check(" ".join(form)) == gate.Plan(list(form), True)
+
+
+@pytest.mark.parametrize("raw", [
+    "du -h --max-depth=3 -x /", "du -sh /", "du -sh -x /root/.ssh", "du -sh -x /usr", "du -h --max-depth=2 /",
+    "du -sh -x /home/x", "du -ah --max-depth=2 -x /", "du -x -sh /", "du -sh -x /var/lib/",
+])
+def test_other_du_forms_never_run_as_root(raw):
+    try:
+        plan = gate.check(raw)
+    except gate.Deny:
+        return
+    assert plan.sudo is False
+
+
+@pytest.mark.parametrize("raw", ["cat /home/x/.bashrc", "ls -la /home", "cat /root/.bashrc", "ls -la /root"])
+def test_home_and_root_stay_closed_to_reads(raw):
+    with pytest.raises(gate.Deny):
+        gate.check(raw)
+
+
 def test_pipes_are_explained():
     with pytest.raises(gate.Deny, match="метасимвол"):
         gate.check("journalctl -n 5 | grep x")

@@ -73,6 +73,15 @@ def test_sudoers_lines_are_exact_and_escaped():
     assert len([line for line in lines if line.startswith("agent-ro ")]) == len(gate.SUDO_EXACT) + 1  # and conf's helper
 
 
+def test_sudoers_has_one_line_per_root_du_form():
+    lines = gate.sudoers_lines(which=fake_which, digest=lambda path: "0" * 64)
+    du = [line for line in lines if " /usr/bin/du " in line]
+    for d in ("/", "/home", "/srv", "/var", "/var/lib", "/tmp", "/root"):
+        assert du.count("agent-ro ALL=(root) NOPASSWD: /usr/bin/du -sh -x " + d) == 1
+        assert du.count("agent-ro ALL=(root) NOPASSWD: /usr/bin/du -h --max-depth\\=2 -x " + d) == 1
+    assert len(du) == 14 + 2  # and the two of /var/lib/mysql
+
+
 def test_sudoers_skips_commands_missing_on_server():
     # the digest is faked: otherwise the snapshot's line would be dropped by the read of
     # /usr/local/bin/agent-sec-snapshot, not by the command's absence

@@ -105,6 +105,15 @@ SUDO_EXACT = (
     # path; .+ instead of * keeps sudoers free of wildcards); the rest of /root stays closed.
     ("find", "/root", "-maxdepth", "3", "-regex", "/root/kd-.+", "-ls"),
     ("find", "/tmp", "-maxdepth", "2", "-ls"),
+    # The disk by directories (KD-9625): sizes and directory names only, two levels at most, no content; -x stays on
+    # one file system (no /proc or other mounts). The sysadmin's alone: READ_SUDO does not list them.
+    ("du", "-sh", "-x", "/"), ("du", "-h", "--max-depth=2", "-x", "/"),
+    ("du", "-sh", "-x", "/home"), ("du", "-h", "--max-depth=2", "-x", "/home"),
+    ("du", "-sh", "-x", "/srv"), ("du", "-h", "--max-depth=2", "-x", "/srv"),
+    ("du", "-sh", "-x", "/var"), ("du", "-h", "--max-depth=2", "-x", "/var"),
+    ("du", "-sh", "-x", "/var/lib"), ("du", "-h", "--max-depth=2", "-x", "/var/lib"),
+    ("du", "-sh", "-x", "/tmp"), ("du", "-h", "--max-depth=2", "-x", "/tmp"),
+    ("du", "-sh", "-x", "/root"), ("du", "-h", "--max-depth=2", "-x", "/root"),
 )
 # Outside SAFE_PATH, use only these binaries by absolute path. Keep SAFE_PATH fixed.
 SUDO_PATHS = {"agent-sec-snapshot": "/usr/local/bin/agent-sec-snapshot",

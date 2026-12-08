@@ -216,6 +216,15 @@ def test_every_root_form_is_either_listed_as_open_or_closed():
             gate.check_read(" ".join(form))
 
 
+@pytest.mark.parametrize("raw", [f"du -sh -x {d}" for d in ("/", "/home", "/srv", "/var", "/var/lib", "/tmp", "/root")]
+                         + [f"du -h --max-depth=2 -x {d}" for d in ("/", "/home", "/srv", "/var", "/var/lib", "/tmp", "/root")])
+def test_the_disk_by_directories_is_the_sysadmins_alone(raw):
+    """KD-9625: the full profile runs these as root; the read profile refuses every one."""
+    assert gate.check(raw).sudo is True
+    with pytest.raises(gate.Deny, match="сисадмин"):
+        gate.check_read(raw)
+
+
 @pytest.mark.parametrize("raw", ROOT_HOME_CLOSED)
 def test_root_home_and_tmp_open_only_as_the_two_listings(raw):
     for check in (gate.check_read, gate.check):
