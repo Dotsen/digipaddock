@@ -549,9 +549,17 @@ def test_without_the_lock_the_install_is_as_before_and_check_warns() -> None:
     assert build.index("if locked; then") < build.index('rm -rf "$VENV"')
     check = _function(DEVELOP, "check")
     assert 'echo "git.develop: warning — no hash lock $DEV_LOCK' in check
-    # a warning, not a problem: said after the problems' exit
+    # no lock: a warning, not a problem — said after the problems' exit
     assert check.index("exit 1") < check.index("if ! locked; then")
-    assert "git.develop: warning — $VENV is not built from $DEV_LOCK" in check
+
+
+def test_with_the_lock_a_venv_not_built_from_it_is_a_problem() -> None:
+    # the factory's reinstall skips a role whose check passes (new_agent.sh --verify): a venv older than the lock
+    # must fail the check, or the reinstall never rebuilds it
+    check = _function(DEVELOP, "check")
+    stale = check.index('problems+=("$VENV is not built from $DEV_LOCK')
+    assert check.index("if locked &&") < stale < check.index("exit 1")
+    assert "warning — $VENV is not built" not in check
 
 
 def test_lock_changes_nothing_on_the_host() -> None:

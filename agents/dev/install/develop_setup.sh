@@ -131,15 +131,18 @@ check() {
     [ -z "$w" ] || problems+=("$user can write to $w: the venv must be root's only")
   fi
   runuser -u "$user" -- test -d "$TEXTS" -a ! -L "$TEXTS" -a -w "$TEXTS" || problems+=("no directory $TEXTS")
+  # a venv older than the lock fails: the factory's reinstall skips a role whose check passes, so a warning here
+  # left the venv as it was (KD-9627)
+  if locked && [ "$(cat "$STAMP" 2>/dev/null || true)" != "$(requirements_sha)" ]; then
+    problems+=("$VENV is not built from $DEV_LOCK: develop_setup.sh install rebuilds it")
+  fi
   if [ ${#problems[@]} -gt 0 ]; then
     printf 'git.develop: %s\n' "${problems[@]}" >&2
     exit 1
   fi
-  # said, not failed: a venv of version ranges works, and one built before a new lock works until the reinstall
+  # said, not failed: a venv of version ranges works
   if ! locked; then
     echo "git.develop: warning — no hash lock $DEV_LOCK: the test tools are installed by version ranges (develop_setup.sh lock makes it)" >&2
-  elif [ "$(cat "$STAMP" 2>/dev/null || true)" != "$(requirements_sha)" ]; then
-    echo "git.develop: warning — $VENV is not built from $DEV_LOCK: develop_setup.sh install rebuilds it" >&2
   fi
 }
 
