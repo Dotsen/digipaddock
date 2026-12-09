@@ -19,7 +19,7 @@ from . import cabinet, drill, seccheck, trust, urls, windows
 from .baseline import REMOVED, Baseline, apply_records, is_weak
 from .model import load_config
 from .registry import Registry, format_list, id_order, split_key
-from .runner import capture, collect, expect_window, run_ssh_ro, take_snapshot
+from .runner import POLL_STATE, capture, collect, expect_window, run_ssh_ro, take_snapshot
 
 COMMON = str(Path(__file__).resolve().parents[4] / "common")  # …/DigiPaddock/common
 if COMMON not in sys.path:
@@ -676,7 +676,7 @@ def _tick(cfg, state_path, now, wake_fn, ssh, clock, servers, agent, partial=Fal
         with _state_lock(state_dir):
             reg = _reg(state_path, now, cfg)
             cabinet.keep_copy(state_path, reg.state)
-            for k in ("unreachable", "monitoring_ts", "last_run", "swap_io", "sec"):
+            for k in POLL_STATE + ("monitoring_ts", "sec"):
                 reg.state[k] = st0.get(k, reg.state.get(k))
             if settings is not None:
                 reg.state["cabinet_settings"] = settings

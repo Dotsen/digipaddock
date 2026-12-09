@@ -376,6 +376,20 @@ def test_tick_persists_swap_io_samples(cfg, sp, monkeypatch):
     assert json.loads(sp.read_text(encoding="utf-8"))["swap_io"] == {"node-c": [[DAY.isoformat(), 42]]}
 
 
+@pytest.mark.parametrize("key", ["mysql_uptime", "unit_restarts", "errlog", "last_run", "unreachable"])
+def test_tick_persists_what_the_poll_compares_with_the_next_tick(cfg, sp, monkeypatch, key):
+    """KD-9632: MySQL's Uptime samples, the NRestarts counters and error.log's mark are judged against the previous
+    tick; a tick that saved the state without them saw every tick as the first (no restart, no new line, ever)."""
+    seed(sp)
+
+    def collect(cfg, now, st, deadline, **kw):
+        st[key] = {"example-prod": {"mark": "x"}}
+        return []
+    monkeypatch.setattr(deliver, "collect", collect)
+    assert deliver.tick(cfg, sp, DAY, agent="sysadmin", wake_fn=Session(), ssh=None, clock=lambda: 0.0) == 0
+    assert json.loads(sp.read_text(encoding="utf-8"))[key] == {"example-prod": {"mark": "x"}}
+
+
 def test_tick_undelivered_keeps_outbox_and_fallback_after_31_min(cfg, sp, monkeypatch, capsys):
     seed(sp)
     h = Session("absent")

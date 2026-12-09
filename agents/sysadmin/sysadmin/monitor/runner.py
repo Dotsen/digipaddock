@@ -763,6 +763,11 @@ def _reach_raw(ctx: _Ctx, server):
             rc not in GATE_FAIL, timedelta(0))
 
 
+# the dicts of the state a poll keeps between ticks; the tick carries them (with monitoring_ts and sec) into the
+# state it saves — a key missing here starts every tick from scratch
+POLL_STATE = ("unreachable", "last_run", "swap_io", "mysql_uptime", "unit_restarts", "errlog")
+
+
 def collect(cfg, now, state, deadline: float, ssh=run_ssh_ro, servers=None,
             clock=time.monotonic, baseline=None, aliases=None, force=False) -> List[CheckResult]:
     """One poll. `deadline` — by `clock`. `servers` defaults to the inventory ∩ servers.enabled.
@@ -774,7 +779,7 @@ def collect(cfg, now, state, deadline: float, ssh=run_ssh_ro, servers=None,
         from sysadmin import inventory
         servers = sorted(set(inventory.load()) & inventory.enabled())
     servers = list(servers)
-    for key in ("unreachable", "last_run", "swap_io", "mysql_uptime", "unit_restarts", "errlog"):
+    for key in POLL_STATE:
         if not isinstance(state.get(key), dict):
             state[key] = {}
     ctx = _Ctx(cfg, now, state, deadline, ssh, clock, baseline or Baseline.empty(), force=force)
