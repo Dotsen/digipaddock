@@ -32,6 +32,11 @@
                       "check": ["common/install/agy_setup.sh", "check"]},
           "check": {"run": ["common/install/agy_setup.sh", "check"]}
         },
+        "hindsight": {
+          "install": {"run": ["common/install/hindsight_setup.sh", "install"],
+                      "check": ["common/install/hindsight_setup.sh", "check"]},
+          "check": {"run": ["common/install/hindsight_setup.sh", "check"]}
+        },
         "card-cleanup": {
           "accumulated": {"run": ["common/install/card_cleanup_setup.sh", "accumulated"]},
           "report": {"run": ["common/install/card_cleanup_setup.sh", "report"]},

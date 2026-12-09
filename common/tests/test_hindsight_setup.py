@@ -128,7 +128,7 @@ def test_versions_come_from_the_catalog():
         assert f"version {key})" in text, key
     venv = _function("venv_packages")
     assert '"torch==$torch"' in venv and '"hindsight-api==$api"' in venv
-    assert '--index-url "$TORCH_INDEX"' in venv and "TORCH_INDEX=https://download.pytorch.org/whl/cpu\n" in text
+    assert '--index-url "$TORCH_INDEX" \\\n    --extra-index-url https://pypi.org/simple' in venv and "TORCH_INDEX=https://download.pytorch.org/whl/cpu\n" in text
 
 
 def test_env_is_written_0600_atomically():
@@ -703,6 +703,9 @@ def test_without_a_lock_the_venv_is_made_once_as_before(tmp_path):
     pip = [line for line in log.splitlines() if line.startswith("pip ")]
     assert pip[0] == "pip install -q --disable-pip-version-check --no-input --upgrade pip"
     assert "torch==2.14.1" in pip[1] and "hindsight-api==1.1.0" in pip[2] and "--require-hashes" not in log
+    # torch's +cpu build from its index, its dependencies at PyPI's versions: the index keeps old ones (filelock, setuptools)
+    assert ("--index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple "
+            "torch==2.14.1") in pip[1]
     assert (opt / "venv").resolve() == (opt / "venv-1.1.0").resolve() and "venv_changed=0" in proc.stdout
     proc, log, _ = _venv_run(tmp_path)  # a server that has one keeps it
     assert log == "" and "venv_changed=0" in proc.stdout

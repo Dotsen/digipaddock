@@ -408,10 +408,13 @@ locked() { [ -f "$LOCK" ] && grep -q -- '--hash=sha256:' "$LOCK"; }
 # the venv of this machine's lock
 lock_venv() { echo "$OPT/venv-$api-$(sha256sum "$LOCK" | cut -c1-12)"; }
 
-# what a venv without a lock holds: torch from the CPU index, hindsight-api and what PyPI resolves for them
+# what a venv without a lock holds: torch from the CPU index, hindsight-api and what PyPI resolves for them. torch's
+# +cpu build sorts above PyPI's own, and its dependencies come at PyPI's versions: the CPU index keeps old ones
+# (filelock, setuptools) that hindsight-api's resolve would leave in place (KD-9627)
 venv_packages() {
   "$1/bin/pip" install -q --disable-pip-version-check --no-input --upgrade pip
-  "$1/bin/pip" install -q --disable-pip-version-check --no-input --index-url "$TORCH_INDEX" "torch==$torch"
+  "$1/bin/pip" install -q --disable-pip-version-check --no-input --index-url "$TORCH_INDEX" \
+    --extra-index-url https://pypi.org/simple "torch==$torch"
   "$1/bin/pip" install -q --disable-pip-version-check --no-input --only-binary=:all: "hindsight-api==$api"
 }
 

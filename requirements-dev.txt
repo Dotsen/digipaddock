@@ -10,4 +10,4 @@ httpx2==2.16.0
 # Windows has no time zone database for zoneinfo (the dev cabinet and its tests)
 tzdata==2026.4; sys_platform == "win32"
 # The probe client of a card's live probe through its session's probe exit (docs/probe-egress.md): dev's venv has it
-curl_cffi==0.14.0
+curl_cffi==0.15.0
