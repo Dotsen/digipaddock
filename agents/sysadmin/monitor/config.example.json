@@ -29,7 +29,8 @@
     "reboot": 1440,
     "autoupdates": 1440,
     "eol": 1440,
-    "cores": 1440
+    "cores": 1440,
+    "journal": 60
   },
   "disk_pct": {
     "warn": 85,
@@ -119,7 +120,26 @@
     ],
     "ignore_info_prefixes": [
       "SELECT /*!40001 SQL_NO_CACHE */"
-    ]
+    ],
+    "error_log": {
+      "files": [
+        "/var/log/mysql/error.log",
+        "/var/log/mysql/error.log.1.gz"
+      ],
+      "pattern": "\\[ERROR\\].*(Assertion failure|corrupt)"
+    }
+  },
+  "dataflow": {
+    "server": "example-prod",
+    "table": "app_rest_status",
+    "column": "ingested_utc",
+    "max_age_min": 15
+  },
+  "journal": {
+    "servers": [
+      "example-prod"
+    ],
+    "min_hours": 24
   },
   "certs": {
     "servers": [

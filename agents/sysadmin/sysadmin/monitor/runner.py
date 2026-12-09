@@ -27,11 +27,16 @@ GATE_FAIL = (2, 124, 255)  # disabled / timeout / SSH did not connect: the comma
 
 DF = ["df", "-P", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay", "-x", "squashfs"]
 MYSQL_PROC = "SELECT id, user, command, time, state, LEFT(info, 40) FROM information_schema.processlist"
-MYSQL_STATUS = 'SHOW GLOBAL STATUS LIKE "Threads_connected"'
+MYSQL_STATUS = 'SHOW GLOBAL STATUS WHERE Variable_name IN ("Threads_connected", "Uptime")'
 MYSQL_VARS = 'SHOW VARIABLES LIKE "max_connections"'
-# the tables come from the config (heartbeat.table, monitoring.consumers_table; load_config has checked them)
+MYSQL_DOWN = (2002, 2003, 2013)  # the client could not connect or lost the server: MySQL is down, not the query
+# the tables come from the config (heartbeat.table, monitoring.consumers_table, dataflow.table and .column;
+# load_config has checked them)
 HEARTBEAT_SQL = "SELECT server_name, TIMESTAMPDIFF(MINUTE, MAX(checked_at), NOW()) FROM {} GROUP BY server_name"
 CONSUMERS_SQL = "SELECT TIMESTAMPDIFF(MINUTE, MAX(last_heartbeat), NOW()) FROM {}"
+# the newest record by the column's index (MAX() over a large table is a scan); the column holds UTC
+DATAFLOW_SQL = "SELECT TIMESTAMPDIFF(SECOND, {col}, UTC_TIMESTAMP()) FROM {table} ORDER BY {col} DESC LIMIT 1"
+JOURNAL_OLDEST = ["journalctl", "--no-pager", "-o", "short-unix", "-n", "+1"]  # systemd 254+: the oldest entry
 SNAPSHOT = ["agent-sec-snapshot"]
 SS_LISTEN = ["ss", "-tlnpu"]
 WG_PEERS = ["wg", "show", "all", "allowed-ips"]
@@ -40,7 +45,7 @@ DNF_SECURITY = ["dnf", "-q", "-C", "check-update", "--security"]
 NEEDRESTART = ["needrestart", "-b", "-r", "l"]
 REBOOT_REQUIRED = ["cat", "/run/reboot-required"]  # without needrestart: the kernel's postinst hooks put the file there
 UNITS_FAILED = ["systemctl", "list-units", "--failed", "--no-legend", "--plain"]
-UNITS_SHOW = ["systemctl", "show", "-p", "Id,LoadState,ActiveState"]  # + the server's required units
+UNITS_SHOW = ["systemctl", "show", "-p", "Id,LoadState,ActiveState,NRestarts"]  # + the server's required units
 DNF_NEEDS_RESTARTING = ["dnf", "needs-restarting", "-r"]
 APT_TIMERS = ["systemctl", "is-enabled", "apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades"]
 DNF_TIMERS = ["systemctl", "is-enabled", "dnf-automatic-install.timer", "dnf-automatic.timer"]
@@ -205,7 +210,13 @@ def _required(ctx: _Ctx, server, required, obs, gate) -> List[CheckResult]:
         del down[name]
     extra = checks.required_obs(server, states, down, ctx.cfg, skip={o.subject for o in obs},
                                 open_keys=ctx.state["problems"])
-    return [CheckResult(server, "units", True, obs + extra)] + gate
+    restarts, ctx.state["unit_restarts"][server] = checks.unit_restarts(
+        server, states, ctx.state["unit_restarts"].get(server), ctx.cfg)
+    return [CheckResult(server, "units", True, obs + extra + restarts)] + gate
+
+
+def _mysql_down(out, err) -> bool:
+    return any(f"ERROR {n}" in out + err for n in MYSQL_DOWN)
 
 
 def _mysql(ctx: _Ctx, server) -> List[CheckResult]:
@@ -215,15 +226,62 @@ def _mysql(ctx: _Ctx, server) -> List[CheckResult]:
         if r is None:
             return [CheckResult(server, "mysql", False, [])]
         rc, out, err = r
-        if rc == 1 and any(f"ERROR {n}" in out + err for n in (2002, 2003, 2013)):
+        if rc == 1 and _mysql_down(out, err):
             return [CheckResult(server, "mysql", True, checks.mysql_down(server, ctx.cfg))] \
                 + _gate_results(server, "mysql", 0, "")
         if rc != 0:
             return [CheckResult(server, "mysql", False, [])] + _gate_results(server, "mysql", rc, err)
         parts.append(out)
-    return [CheckResult(server, "mysql", True,
-                        checks.mysql(server, checks.MYSQL_SEP.join(parts), ctx.cfg, ctx.now))] \
-        + _gate_results(server, "mysql", 0, "")
+    obs = checks.mysql(server, checks.MYSQL_SEP.join(parts), ctx.cfg, ctx.now)
+    uptime = checks.status_values(parts[1]).get("Uptime")
+    if uptime is not None:
+        restart, ctx.state["mysql_uptime"][server] = checks.mysql_restart(
+            server, uptime, ctx.state["mysql_uptime"].get(server), ctx.now)
+        obs += restart
+    return [CheckResult(server, "mysql", True, obs)] + _gate_results(server, "mysql", 0, "")
+
+
+def _errlog(ctx: _Ctx, server) -> List[CheckResult]:
+    """New crash lines of MySQL's error log: grep over each file of mysql.error_log.files (zgrep for a rotated .gz) —
+    the log itself must be read, a later file (the last rotation) may be missing. Read every tick, even with MySQL
+    down: that is when the log says why."""
+    c = ctx.cfg["mysql"]["error_log"]
+    texts, cut = [], False
+    for i, path in enumerate(c["files"]):
+        tool = "zgrep" if path.endswith(".gz") else "grep"
+        r = ctx.call(server, [tool, "-h", "-E", "-e", c["pattern"], path])
+        if r is None:
+            return [CheckResult(server, "errlog", False, [])]
+        rc, out, err = r
+        if rc == 2 and i > 0 and "No such file" in out + err:
+            continue
+        if rc not in (0, 1):  # grep: 1 — no line matched
+            _fail(ctx, server, "errlog", _first_line(err or out))
+            return [CheckResult(server, "errlog", False, [])] + _gate_results(server, "errlog", rc, err)
+        texts.append(out)
+        cut = cut or TRUNC_MARK in out
+    _ok(ctx, server, "errlog")
+    st = ctx.state["errlog"].setdefault(server, {})
+    obs, st["mark"] = checks.errlog(server, "\n".join(texts), st.get("mark"), cut=cut)
+    return [CheckResult(server, "errlog", True, obs)] + _gate_results(server, "errlog", 0, "")
+
+
+def _journal(ctx: _Ctx, server) -> List[CheckResult]:
+    """The depth of the server's systemd journal, once in every_min.journal. Without the right to read the whole
+    journal journalctl shows only the reader's own entries (and a hint): no data, not a short journal."""
+    if not ctx.due(server, "journal"):
+        return [CheckResult(server, "journal", False, [])]
+    r = ctx.call(server, JOURNAL_OLDEST)
+    if r is None:
+        return [CheckResult(server, "journal", False, [])]
+    rc, out, err = r
+    gate = _gate_results(server, "journal", rc, err)
+    _mark(ctx, server, "journal")  # on a failure too: the repeat comes after the period
+    if rc != 0 or JOURNAL_HINT in out:
+        _fail(ctx, server, "journal", _first_line(err or out) if rc != 0 else "нет права читать весь журнал")
+        return [CheckResult(server, "journal", False, [])] + gate
+    _ok(ctx, server, "journal")
+    return [CheckResult(server, "journal", True, checks.journal(server, out, ctx.cfg, ctx.now))] + gate
 
 
 def _mem(ctx: _Ctx, server) -> List[CheckResult]:
@@ -311,6 +369,15 @@ def _runs(cfg, section, server) -> bool:
     """Whether a product section's checks (heartbeat, mysql, backup, monitoring) run on ``server``: the config has
     the section and names that server. A deployment without the application and its database leaves them out."""
     return isinstance(cfg.get(section), dict) and server == cfg[section].get("server")
+
+
+def _errlog_runs(cfg, server) -> bool:
+    """MySQL's error log is read on the database server when the mysql section names its files."""
+    return _runs(cfg, "mysql", server) and isinstance(cfg["mysql"].get("error_log"), dict)
+
+
+def _journal_runs(cfg, server) -> bool:
+    return isinstance(cfg.get("journal"), dict) and server in (cfg["journal"].get("servers") or [])
 
 
 def _auth_argv(cfg, server, journal: bool, n: int) -> List[str]:
@@ -627,6 +694,14 @@ def _jobs(ctx: _Ctx, server, shift) -> List[Callable[[], List[CheckResult]]]:
         simple("heartbeat", ["mysql", "-N", "-e", HEARTBEAT_SQL.format(cfg["heartbeat"]["table"])], checks.heartbeat, aliases=ctx.aliases)
     if _runs(cfg, "mysql", server):
         add(["mysql"], lambda: _mysql(ctx, server))
+    if _errlog_runs(cfg, server):
+        add(["errlog"], lambda: _errlog(ctx, server))
+    if _runs(cfg, "dataflow", server):
+        c = cfg["dataflow"]
+        simple("dataflow", ["mysql", "-N", "-e", DATAFLOW_SQL.format(col=c["column"], table=c["table"])],
+               checks.dataflow)
+    if _journal_runs(cfg, server):
+        add(["journal"], lambda: _journal(ctx, server))
     if server in cfg["certs"]["servers"]:
         simple("certs", ["certbot", "certificates"], checks.certs)
     if _runs(cfg, "backup", server):
@@ -648,6 +723,12 @@ def _planned_names(cfg, server) -> List[str]:
         names.append("heartbeat")
     if _runs(cfg, "mysql", server):
         names.append("mysql")
+    if _errlog_runs(cfg, server):
+        names.append("errlog")
+    if _runs(cfg, "dataflow", server):
+        names.append("dataflow")
+    if _journal_runs(cfg, server):
+        names.append("journal")
     if server in cfg["certs"]["servers"]:
         names.append("certs")
     if _runs(cfg, "backup", server):
@@ -687,14 +768,15 @@ def collect(cfg, now, state, deadline: float, ssh=run_ssh_ro, servers=None,
     """One poll. `deadline` — by `clock`. `servers` defaults to the inventory ∩ servers.enabled.
     `baseline` — the security baseline (none — the checks against it do not run). `aliases` — all servers for the
     nodes' heartbeat (the polled ones by default; a partial tick passes all attached ones).
-    Writes state["unreachable"], state["monitoring_ts"], state["last_run"], state["swap_io"], state["sec"]."""
+    Writes state["unreachable"], state["monitoring_ts"], state["last_run"], state["swap_io"], state["mysql_uptime"],
+    state["unit_restarts"], state["errlog"], state["sec"]."""
     if servers is None:
         from sysadmin import inventory
         servers = sorted(set(inventory.load()) & inventory.enabled())
     servers = list(servers)
-    for key, default in (("unreachable", {}), ("last_run", {}), ("swap_io", {})):
+    for key in ("unreachable", "last_run", "swap_io", "mysql_uptime", "unit_restarts", "errlog"):
         if not isinstance(state.get(key), dict):
-            state[key] = default
+            state[key] = {}
     ctx = _Ctx(cfg, now, state, deadline, ssh, clock, baseline or Baseline.empty(), force=force)
     ctx.aliases = set(servers) | set(aliases or ())
     from sysadmin import inventory

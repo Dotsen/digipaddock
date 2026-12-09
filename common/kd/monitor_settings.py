@@ -26,8 +26,9 @@ MISSING = object()
 
 # the checks a server may switch off: the monitor's jobs (``runner._jobs``); reach (and load with it) always runs
 CHECKS = ("disk", "mem", "oom", "units", "logins", "sec", "ports", "wgpeers", "updates", "reboot", "autoupdates",
-          "eol", "cores", "wg", "heartbeat", "mysql", "certs", "backup", "monitoring", "consumers")
-EVERY = ("certs", "backup", "sec", "ports", "wgpeers", "updates", "reboot", "autoupdates", "eol", "cores")
+          "eol", "cores", "wg", "heartbeat", "mysql", "errlog", "dataflow", "journal", "certs", "backup", "monitoring",
+          "consumers")
+EVERY = ("certs", "backup", "sec", "ports", "wgpeers", "updates", "reboot", "autoupdates", "eol", "cores", "journal")
 
 # key -> (type, min, max, weaker): "up" — a larger value alarms less, "down" — a smaller one does
 NUMBERS = {
@@ -47,6 +48,8 @@ NUMBERS = {
     "mysql.query_crit_s": ("int", 1, 86400, "up"),
     "mysql.mdl_crit_s": ("int", 1, 86400, "up"),
     "mysql.conn_warn_pct": ("num", 1, 100, "up"),
+    "dataflow.max_age_min": ("int", 1, 10080, "up"),
+    "journal.min_hours": ("num", 1, 8760, "down"),
     "certs.warn_days": ("int", 1, 365, "down"),
     "certs.crit_days": ("int", 1, 365, "down"),
     "backup.warn_h": ("num", 1, 8760, "up"),
@@ -189,11 +192,12 @@ def servers_of(defaults: dict) -> set:
         found |= {s for s in defaults.get(key) or [] if isinstance(s, str)}
     for key in ("mem_available_mb", "units_required"):
         found |= {s for s in (defaults.get(key) or {}) if isinstance(s, str)}
-    for key in ("heartbeat", "mysql", "backup", "monitoring"):
+    for key in ("heartbeat", "mysql", "dataflow", "backup", "monitoring"):
         server = (defaults.get(key) or {}).get("server")
         if isinstance(server, str):
             found.add(server)
-    found |= {s for s in (defaults.get("certs") or {}).get("servers") or [] if isinstance(s, str)}
+    for key in ("certs", "journal"):
+        found |= {s for s in (defaults.get(key) or {}).get("servers") or [] if isinstance(s, str)}
     return found
 
 
@@ -326,12 +330,15 @@ def planned(cfg: dict, server: str) -> set:
         found.add("wgpeers")
     if vpn:
         found.add("wg")
-    for check, jobs in (("heartbeat", ("heartbeat",)), ("mysql", ("mysql",)), ("backup", ("backup",)),
-                        ("monitoring", ("monitoring", "consumers"))):
+    for check, jobs in (("heartbeat", ("heartbeat",)), ("mysql", ("mysql",)), ("dataflow", ("dataflow",)),
+                        ("backup", ("backup",)), ("monitoring", ("monitoring", "consumers"))):
         if (cfg.get(check) or {}).get("server") == server:
             found.update(jobs)
-    if server in ((cfg.get("certs") or {}).get("servers") or []):
-        found.add("certs")
+    if "mysql" in found and isinstance(cfg["mysql"].get("error_log"), dict):
+        found.add("errlog")
+    for check in ("certs", "journal"):
+        if server in ((cfg.get(check) or {}).get("servers") or []):
+            found.add(check)
     return found
 
 

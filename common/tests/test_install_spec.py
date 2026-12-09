@@ -236,7 +236,8 @@ def test_the_one_server_variants_are_their_examples_without_production_and_the_a
     monitor = REPO / "agents" / "sysadmin" / "monitor"
     full = json.loads((monitor / "config.example.json").read_text(encoding="utf-8"))
     single = json.loads((monitor / "config.single.example.json").read_text(encoding="utf-8"))
-    assert set(full) - set(single) == {"heartbeat", "mysql", "backup", "monitoring"} and set(single) <= set(full)
+    product = {"heartbeat", "mysql", "dataflow", "journal", "backup", "monitoring"}
+    assert set(full) - set(single) == product and set(single) <= set(full)
     assert set(single["security"]) == set(full["security"])
 
 

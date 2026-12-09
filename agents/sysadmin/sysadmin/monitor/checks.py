@@ -8,7 +8,7 @@ import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .model import Observation
 
@@ -270,6 +270,37 @@ def required_obs(server, states, down, cfg, skip=(), open_keys=()) -> List[Obser
     return res
 
 
+def unit_restarts(server, states, prev, cfg) -> Tuple[List[Observation], dict]:
+    """The growth of a required unit's NRestarts (systemd's automatic restarts): a crash loop under Restart= keeps the
+    unit active/activating and never failed. prev — {unit: {"n": counter, "grew": samples in a row it grew}} → (the
+    observations, the new state). Growth on one sample — warn, on two in a row — crit; a counter that went down (the
+    unit was reset, the server rebooted) is a new base. The first sample only remembers the counter."""
+    prev = prev if isinstance(prev, dict) else {}
+    res, new = [], {}
+    for name in required_units(server, cfg):
+        raw = (states.get(name) or {}).get("NRestarts", "")
+        if not raw.isdigit():
+            continue
+        n = int(raw)
+        p = prev.get(name)
+        if not isinstance(p, dict) or not isinstance(p.get("n"), int) or not isinstance(p.get("grew"), int):
+            new[name] = {"n": n, "grew": 0}
+            continue
+        if n <= p["n"]:
+            new[name] = {"n": n, "grew": 0}
+            continue
+        grew = p["grew"] + 1
+        new[name] = {"n": n, "grew": grew}
+        if grew >= 2:
+            res.append(_obs(server, "units", f"restarts:{name}", "crit", f"{p['n']}→{n}",
+                            f"юнит {name} перезапускается снова и снова: NRestarts растёт {grew} замера подряд "
+                            f"({p['n']}→{n})"))
+        else:
+            res.append(_obs(server, "units", f"restarts:{name}", "warn", f"{p['n']}→{n}",
+                            f"юнит {name} перезапускался: NRestarts {p['n']}→{n}"))
+    return res, new
+
+
 def wg(server, output, cfg, now, **ctx) -> List[Observation]:
     stale_s = cfg["wg_stale_min"] * 60
     now_ts = now.timestamp()
@@ -343,7 +374,7 @@ def mysql(server, output, cfg, now, **ctx) -> List[Observation]:
                     f"самый долгий запрос {q} с" + (f" ({longest[1]})" if longest else "")))
     res.append(_obs(server, "mysql", "mdl", "crit" if mdl >= c["mdl_crit_s"] else "ok", f"{mdl} с",
                     f"ожидание metadata lock {mdl} с"))
-    cur = _second_int(parts[1])
+    cur = status_values(parts[1]).get("Threads_connected")
     mx = _second_int(parts[2])
     if cur is not None and mx:
         pct = cur * 100.0 / mx
@@ -363,6 +394,128 @@ def _second_int(text: str) -> Optional[int]:
         if len(f) >= 2 and f[1].isdigit():
             return int(f[1])
     return None
+
+
+def status_values(text: str) -> Dict[str, int]:
+    """`SHOW GLOBAL STATUS …` lines `Name<TAB>N` → {Name: N}; lines without a whole number are skipped."""
+    found = {}
+    for ln in clean(text).splitlines():
+        f = ln.split()
+        if len(f) >= 2 and f[1].isdigit():
+            found[f[0]] = int(f[1])
+    return found
+
+
+MYSQL_SAMPLES = 3  # the Uptime samples a crash loop is judged on
+MYSQL_LOOP = 2  # restarts on this many of them — a crash loop
+
+
+def mysql_restart(server, uptime: int, prev, now: datetime) -> Tuple[List[Observation], dict]:
+    """MySQL's restarts by `Uptime`: between two connections that both succeed, mysqld may have died and come back
+    (Restart=on-failure brings it up in seconds). A restart since the previous sample: Uptime fell, or it is shorter
+    than the time since that sample. prev — {"uptime", "at", "flags": the restarts of the last samples} → (the
+    observations, the new state). One restart — warn; restarts on MYSQL_LOOP of the last MYSQL_SAMPLES samples — crit.
+    Without a usable previous sample nothing is judged: the sample becomes the base."""
+    flags, restarted = [], False
+    try:
+        elapsed = (now - datetime.fromisoformat(prev["at"])).total_seconds()
+        before = int(prev["uptime"])
+        flags = [1 if f else 0 for f in prev.get("flags") or []][-(MYSQL_SAMPLES - 1):]
+    except (KeyError, TypeError, ValueError):
+        prev = None
+    state = {"uptime": uptime, "at": now.isoformat(), "flags": flags}
+    if prev is None or elapsed <= 0:
+        return [], dict(state, flags=[])
+    restarted = uptime < before or uptime < elapsed
+    flags.append(1 if restarted else 0)
+    n = sum(flags)
+    if n >= MYSQL_LOOP:
+        obs = _obs(server, "mysql", "restart", "crit", f"{n} из {len(flags)}",
+                   f"MySQL в цикле падений: перезапуски на {n} из {len(flags)} последних замеров, Uptime {uptime} с")
+    elif restarted:
+        obs = _obs(server, "mysql", "restart", "warn", f"{uptime} с", f"MySQL перезапускался, Uptime {uptime} с")
+    else:
+        obs = _obs(server, "mysql", "restart", "ok", f"{uptime} с", f"MySQL работает без перезапусков, Uptime {uptime} с")
+    return [obs], state
+
+
+# a line of MySQL's error log starts with its ISO time: UTC (Z) by default, or with an offset (log_timestamps=SYSTEM)
+ERRLOG_TIME = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)(Z|[+-]\d\d:\d\d)\s")
+
+
+def _errlog_time(line: str) -> Optional[datetime]:
+    m = ERRLOG_TIME.match(line)
+    if not m:
+        return None
+    try:
+        return datetime.fromisoformat(m.group(1) + ("+00:00" if m.group(2) == "Z" else m.group(2)))
+    except ValueError:
+        return None
+
+
+def errlog(server, output: str, mark, cut: bool = False) -> Tuple[List[Observation], str]:
+    """The lines of MySQL's error log that match the crash pattern (grep over the log and its last rotation) newer than
+    `mark` — the time of the newest line already shown, "" when none was, None before the first run. The first run
+    only remembers the newest line: what the log held before the monitor looked is no alarm. → (the observations, the
+    new mark). A new line — crit with its text; `cut` (the gateway kept only the first 1 MiB) — crit by itself."""
+    lines = []
+    for ln in clean(output).splitlines():
+        at = _errlog_time(ln)
+        if at is not None:
+            lines.append((at, ln.strip()))
+    lines.sort(key=lambda x: x[0])
+    try:
+        seen = datetime.fromisoformat(mark) if mark else None
+    except (TypeError, ValueError):
+        mark, seen = None, None
+    newest = lines[-1][0] if lines else None
+    res = []
+    if cut:
+        res.append(_obs(server, "errlog", "cut", "crit", "обрезан",
+                        "строк с ошибками в error.log MySQL больше 1 МиБ: шлюз обрезал вывод, часть строк не разобрана"))
+    if mark is None:
+        return res, newest.isoformat() if newest else ""
+    new = [ln for at, ln in lines if seen is None or at > seen]
+    if new:
+        res.append(_obs(server, "errlog", "-", "crit", f"{len(new)} строк",
+                        f"MySQL пишет о сбое в error.log ({len(new)} новых строк): {new[-1][:300]}"))
+    else:
+        res.append(_obs(server, "errlog", "-", "ok", "0", "новых строк о сбоях в error.log MySQL нет"))
+    if newest is not None and (seen is None or newest > seen):
+        mark = newest.isoformat()
+    return res, mark
+
+
+def dataflow(server, output, cfg, now, **ctx) -> List[Observation]:
+    """The age of the newest record of the product's data table, in seconds (one row of the dataflow query): older than
+    dataflow.max_age_min — crit. No number — no verdict."""
+    c = cfg["dataflow"]
+    limit = c["max_age_min"]
+    val = next((ln.strip() for ln in clean(output).splitlines()
+                if ln.strip().lstrip("-").isdigit() or ln.strip().upper() == "NULL"), "")
+    if val.upper() == "NULL":
+        return [_obs(server, "dataflow", "-", "crit", "нет данных", f"в {c['table']} нет времени последней записи")]
+    if not val:
+        return []
+    age = max(int(val), 0) / 60.0
+    level = "crit" if age > limit else "ok"
+    return [_obs(server, "dataflow", "-", level, f"{age:.0f} мин",
+                 f"последняя запись в {c['table']} {age:.0f} мин назад (порог {limit})")]
+
+
+def journal(server, output, cfg, now, **ctx) -> List[Observation]:
+    """`journalctl -n +1 -o short-unix`: the oldest entry of the server's journal. The journal holds less than
+    journal.min_hours — warn: a crash would be gone before anyone reads it."""
+    limit = cfg["journal"]["min_hours"]
+    for ln in clean(output).splitlines():
+        m = re.match(r"^(\d+(?:\.\d+)?)\s", ln)
+        if not m:
+            continue
+        hours = max(now.timestamp() - float(m.group(1)), 0) / 3600.0
+        level = "warn" if hours < limit else "ok"
+        return [_obs(server, "journal", "-", level, f"{hours:.1f} ч",
+                     f"журнал systemd хранит {hours:.1f} ч (порог {limit} ч)")]
+    return []
 
 
 def consumers(server, output, cfg, now, **ctx) -> List[Observation]:

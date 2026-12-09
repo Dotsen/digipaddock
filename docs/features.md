@@ -157,7 +157,9 @@ Details: [architecture: delivering code](architecture.md#delivering-code).
 ## Servers and incidents
 
 A monitor without a model checks every server on a schedule — disk, memory, updates, reboots, ports, logins, units,
-cron, VPN peers — against a baseline and trusted lists. A known routine event is remembered quietly; the unknown
+cron, VPN peers — against a baseline and trusted lists. A database that keeps crashing and coming back is caught
+between the ticks: MySQL's uptime, the restart counters of the required units and new crash lines of its error log;
+so are a product table that stopped receiving data and a system journal too short to hold a day. A known routine event is remembered quietly; the unknown
 opens an incident. One tick's change on many servers is one group, acknowledged or muted together. The baseline
 changes only by the owner's passkey signature; a login whose key was already taken away closes as “access removed” —
 checked against the server's latest key snapshot, never trusted. The sysadmin

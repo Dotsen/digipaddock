@@ -576,7 +576,7 @@ def test_collect_cron_unit_needs_two_ticks_in_a_row():
     assert tick(st2, cron, 0) == ["cron-vpn-node-health-root-0.service"]
 
 
-UNITS_SHOW_REQ = "systemctl show -p Id,LoadState,ActiveState"
+UNITS_SHOW_REQ = "systemctl show -p Id,LoadState,ActiveState,NRestarts"
 
 
 def _req_tick(st, show, i, failed="", cfg=None, server="example-stage"):
