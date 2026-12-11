@@ -35,3 +35,32 @@ reason = "minimatch 10.2.6 only via glob 11.1.0 of workbox-build at build time: 
 id = "GHSA-c6wh-w8c3-cv3g"
 ignoreUntil = 2027-03-05
 reason = "glob 11.1.0 only via workbox-build at build time: every ignore pattern it gets is relative to the build output, the absolute-ignore path is never taken"
+
+# orjson 3.13.0 (KD-9636): four advisories published 2026-12-10, no fixed release (3.13.0 is the latest, upstream has
+# not answered). orjson is only in Hindsight's venv (common/hindsight/requirements-x86_64.txt), required by
+# hindsight-api-slim 1.1.0 unconditionally, so it cannot leave the lock. The Hindsight API listens on 127.0.0.1 only
+# (reached by the hstunnel SSH forward too) and its clients are this host's agents with the tenant key; the owner
+# accepted the risk until the date below, when a fixed orjson or a replacement is looked at again.
+# CVE-2026-111182: loads() reuses a cached object key on a 64-bit hash match (key substitution with crafted keys).
+[[IgnoredVulns]]
+id = "GHSA-8w9h-qcf8-jg86"
+ignoreUntil = 2027-03-11
+reason = "orjson 3.13.0 only in Hindsight's loopback-only API for this host's agents; no fixed release, risk accepted by the owner"
+
+# CVE-2026-111186: dumps() of a list of strings followed by numbers overflows the reserved heap buffer.
+[[IgnoredVulns]]
+id = "GHSA-gxwc-9pfr-x84p"
+ignoreUntil = 2027-03-11
+reason = "orjson 3.13.0 only in Hindsight's loopback-only API for this host's agents; no fixed release, risk accepted by the owner"
+
+# CVE-2026-111189: loads() of an already released memoryview reads freed memory (a caller's bug is needed).
+[[IgnoredVulns]]
+id = "GHSA-xx49-6mph-j9xm"
+ignoreUntil = 2027-03-11
+reason = "orjson 3.13.0 only in Hindsight's loopback-only API for this host's agents; no fixed release, risk accepted by the owner"
+
+# CVE-2026-120506: the compact serializer writes closing brackets of nested arrays past the buffer.
+[[IgnoredVulns]]
+id = "GHSA-x24x-6cph-g679"
+ignoreUntil = 2027-03-11
+reason = "orjson 3.13.0 only in Hindsight's loopback-only API for this host's agents; no fixed release, risk accepted by the owner"
