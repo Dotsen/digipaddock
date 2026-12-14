@@ -3,6 +3,8 @@
 Runs under the repo service user (digipaddock-repo-sync.service, every 10 minutes): for every project
 of /etc/digipaddock/repos.json keep CHECKOUTS/<name> at origin/<base> — the passport's base branch, main
 by default: clone once (into <name>.new, renamed when complete), then fetch, reset --hard, clean.
+A failed fetch is tried once more after a short pause, so one dropped forge connection fails no run;
+a failure logs every line of git's error, the ssh cause included.
 The copy also holds the head of every pull request (refs/pull/<n>/head): a critic of the code reads a
 pull request on its head, in a worker slot. The agents only read the result; they hold no network and no key. The Forgejo host is the one kd-release pins; the host
 key comes from the repository, never from a first connection.
@@ -17,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -114,11 +117,26 @@ def git_env(base: Mapping[str, str], *, key: str, known_hosts: str = KNOWN_HOSTS
     return env
 
 
-def _ok(run: Callable, argv: list[str], env, log: Callable[[str], None], what: str) -> bool:
+DETAIL_MAX = 600  # characters of git's error kept in the journal line, its end first
+RETRY_PAUSE_S = 10  # a fetch that failed is tried once more after this pause: a forge drops a connection now and then
+
+
+def describe(proc) -> str:
+    """One journal line: every non-empty line of git's error — the cause (ssh) comes before git's last words."""
+    detail = " | ".join(line.strip() for line in (proc.stderr or "").splitlines() if line.strip())
+    if len(detail) > DETAIL_MAX:
+        detail = "…" + detail[-(DETAIL_MAX - 1):]
+    return f"git exited {proc.returncode}" + (f": {detail}" if detail else "")
+
+
+def _ok(run: Callable, argv: list[str], env, log: Callable[[str], None], what: str, *, retry: bool = False) -> bool:
     proc = run(argv, env=env, capture_output=True, text=True)
+    if proc.returncode != 0 and retry:
+        log(f"{what}: {describe(proc)}; retrying in {RETRY_PAUSE_S} s")
+        time.sleep(RETRY_PAUSE_S)
+        proc = run(argv, env=env, capture_output=True, text=True)
     if proc.returncode != 0:
-        detail = (proc.stderr or "").strip().splitlines()
-        log(f"{what}: git exited {proc.returncode}" + (f": {detail[-1]}" if detail else ""))
+        log(f"{what}: {describe(proc)}")
         return False
     return True
 
@@ -152,7 +170,7 @@ def sync_one(name: str, repo: str, *, base: str = BRANCH, root: str, run: Callab
         shutil.rmtree(temp, ignore_errors=True)
         # the pull heads come with the first run, or it is not a copy yet: the next run starts over
         if not (_ok(run, ["git", "clone", "--quiet", "--branch", base, url, temp], env, log, f"{name}: clone")
-                and _ok(run, _fetch(temp), env, log, f"{name}: fetch")):
+                and _ok(run, _fetch(temp), env, log, f"{name}: fetch", retry=True)):
             shutil.rmtree(temp, ignore_errors=True)
             return False
         os.rename(temp, target)
@@ -160,7 +178,7 @@ def sync_one(name: str, repo: str, *, base: str = BRANCH, root: str, run: Callab
     # origin from the registry every time: a project moved to another repository follows it
     return (
         _ok(run, ["git", "-C", target, "remote", "set-url", "origin", url], env, log, f"{name}: set-url")
-        and _ok(run, _fetch(target), env, log, f"{name}: fetch")
+        and _ok(run, _fetch(target), env, log, f"{name}: fetch", retry=True)
         and _ok(run, ["git", "-C", target, "reset", "--quiet", "--hard", f"origin/{base}"], env, log,
                 f"{name}: reset")
         and _ok(run, ["git", "-C", target, "clean", "--quiet", "-fd"], env, log, f"{name}: clean")

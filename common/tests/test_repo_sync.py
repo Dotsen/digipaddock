@@ -17,18 +17,30 @@ REPOS = {"digipaddock": {"dir": "work/DigiPaddock", "release": "digipaddock", "r
 
 
 class Run:
-    """Records git calls; ``fail`` names argv prefixes that return 128; clone makes the target."""
+    """Records git calls; ``fail`` names argv prefixes that return 128 (``times`` times each, every time by
+    default); clone makes the target."""
 
-    def __init__(self, fail=()):
-        self.calls, self.fail = [], tuple(fail)
+    def __init__(self, fail=(), times=None, stderr="fatal: nope"):
+        self.calls, self.fail, self.times, self.stderr = [], tuple(fail), times, stderr
+        self.failed = {}
 
     def __call__(self, argv, **kw):
         self.calls.append(list(argv))
-        if any(argv[:len(f)] == list(f) for f in self.fail):
-            return subprocess.CompletedProcess(argv, 128, "", "fatal: nope")
+        for f in self.fail:
+            if argv[:len(f)] == list(f) and (self.times is None or self.failed.get(f, 0) < self.times):
+                self.failed[f] = self.failed.get(f, 0) + 1
+                return subprocess.CompletedProcess(argv, 128, "", self.stderr)
         if argv[:2] == ["git", "clone"]:
             os.makedirs(os.path.join(argv[-1], ".git"))
         return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    """The pause before a retry is recorded, never slept."""
+    slept = []
+    monkeypatch.setattr(rs.time, "sleep", slept.append)
+    return slept
 
 
 @pytest.fixture
@@ -296,3 +308,60 @@ def test_a_clone_whose_pull_heads_did_not_come_is_not_a_copy(tmp_path, repos):
     assert not (tmp_path / "app1").exists() and not (tmp_path / "app1.new").exists()
     assert (tmp_path / "digipaddock" / ".git").is_dir()
     assert any("app1" in line and "fetch" in line for line in log)
+
+
+# --- a forge that drops one connection fails no run -----------------------------------------------
+SSH_REFUSED = ("ssh: connect to host forge.example.test port 22: Connection timed out\n"
+               "fatal: Could not read from remote repository.\n\n"
+               "Please make sure you have the correct access rights\nand the repository exists.\n")
+
+
+def test_a_failed_fetch_is_retried_once_after_a_pause(tmp_path, repos, pauses):
+    for name in REPOS:
+        (tmp_path / name / ".git").mkdir(parents=True)
+    fetch = ("git", "-C", str(tmp_path / "digipaddock"), "fetch")
+    run, log = Run(fail=[fetch], times=1, stderr=SSH_REFUSED), []
+
+    assert rs.sync_all(repos_path=repos, root=str(tmp_path), run=run, env={}, log=log.append) == 0
+
+    assert [c for c in run.calls if tuple(c[:4]) == fetch] == [list(fetch) + FETCH[1:]] * 2
+    assert pauses == [rs.RETRY_PAUSE_S]
+    assert ["git", "-C", str(tmp_path / "digipaddock"), "reset", "--quiet", "--hard", "origin/main"] in run.calls
+    assert len(log) == 1 and "digipaddock: fetch" in log[0] and "retrying" in log[0]
+
+
+def test_a_fetch_that_fails_twice_fails_the_repository(tmp_path, repos, pauses):
+    for name in REPOS:
+        (tmp_path / name / ".git").mkdir(parents=True)
+    fetch = ("git", "-C", str(tmp_path / "digipaddock"), "fetch")
+    run, log = Run(fail=[fetch], stderr=SSH_REFUSED), []
+
+    assert rs.sync_all(repos_path=repos, root=str(tmp_path), run=run, env={}, log=log.append) == 1
+
+    assert len([c for c in run.calls if tuple(c[:4]) == fetch]) == 2 and pauses == [rs.RETRY_PAUSE_S]
+    assert not any(c[3:4] == ["reset"] and str(tmp_path / "digipaddock") in c for c in run.calls)
+
+
+def test_a_fetch_that_succeeds_is_not_retried(tmp_path, repos, pauses):
+    for name in REPOS:
+        (tmp_path / name / ".git").mkdir(parents=True)
+    run = Run()
+    assert rs.sync_all(repos_path=repos, root=str(tmp_path), run=run, env={}, log=lambda s: None) == 0
+    assert pauses == [] and len([c for c in run.calls if c[3:4] == ["fetch"]]) == 2
+
+
+def test_the_log_keeps_the_cause_not_only_the_last_line_of_git(tmp_path, repos):
+    (tmp_path / "digipaddock" / ".git").mkdir(parents=True)
+    run, log = Run(fail=[("git", "clone")], stderr=SSH_REFUSED), []
+
+    rs.sync_all(repos_path=repos, root=str(tmp_path), run=run, env={}, log=log.append)
+
+    line = next(line for line in log if "app1: clone" in line)
+    assert "ssh: connect to host forge.example.test port 22: Connection timed out" in line
+    assert "fatal: Could not read from remote repository." in line
+    assert "\n" not in line  # one journal line per failure
+
+
+def test_a_long_git_error_is_cut(tmp_path):
+    line = rs.describe(subprocess.CompletedProcess([], 128, "", "x" * 5000 + "\nfatal: the end"))
+    assert len(line) <= rs.DETAIL_MAX + len("git exited 128: ") and line.endswith("fatal: the end")
