@@ -33,7 +33,7 @@ def test_needrestart_spares_the_session_host():
     # needrestart restarting digipaddock-session-host.service or a digipaddock-session-* unit would cut the running turns
     text = (COMMON / "needrestart/digipaddock-sessions.conf").read_text(encoding="utf-8")
     rules = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
-    assert rules == ["$nrconf{override_rc}{qr(^digipaddock-session)} = 0;"]
+    assert rules[0] == "$nrconf{override_rc}{qr(^digipaddock-session)} = 0;"
     pattern = re.compile(rules[0].split("qr(", 1)[1].split(")}", 1)[0])
     for unit in ("digipaddock-session-host.service", "digipaddock-session-0123abcd-1.service",
                  "digipaddock-session-job-0123456789ab.service", "digipaddock-sessions.slice"):
@@ -41,6 +41,33 @@ def test_needrestart_spares_the_session_host():
     setup = (COMMON / "install/stage_setup.sh").read_text(encoding="utf-8")
     assert ('install -o root -g root -m 0644 "$REPO/common/needrestart/digipaddock-sessions.conf" '
             "/etc/needrestart/conf.d/digipaddock-sessions.conf") in setup
+
+
+def _needrestart_spares(unit: str) -> bool:
+    text = (COMMON / "needrestart/digipaddock-sessions.conf").read_text(encoding="utf-8")
+    rules = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
+    assert all(re.fullmatch(r"\$nrconf\{override_rc\}\{qr\(.+\)\} = 0;", rule) for rule in rules), rules
+    return any(re.search(rule.split("qr(", 1)[1].rsplit(")}", 1)[0], unit) for rule in rules)
+
+
+def test_needrestart_spares_the_platforms_oneshot_runs():
+    # P-1046: python3.12 from unattended-upgrades, needrestart restarted the running monitor tick -> SIGTERM, a failed
+    # unit and a crit page. A oneshot run takes the new libraries on its next start by the timer anyway; a daemon
+    # keeps the old ones in memory, so it stays restarted (the session host aside, see above)
+    units = sorted(p for p in ROOT.rglob("*.service") if ".git" not in p.parts and "node_modules" not in p.parts)
+    assert units
+    for path in units:
+        name = path.name.replace("@.service", "@digipaddock-monitor.service")
+        oneshot = re.search(r"^Type=oneshot$", path.read_text(encoding="utf-8"), re.M) is not None
+        assert _needrestart_spares(name) == (oneshot or name == "digipaddock-session-host.service"), name
+    for unit in ("digipaddock-monitor", "digipaddock-alert@digipaddock-monitor.service", "nginx.service",
+                 "digipaddock-monitor.timer", "digipaddock-cabinet.service", "digipaddock-monitor-x.service"):
+        assert _needrestart_spares(unit) == (unit in ("digipaddock-monitor",
+                                                      "digipaddock-alert@digipaddock-monitor.service")), unit
+    # a release brings it: kd-release runs render_host.sh as root after every switch
+    render = (COMMON / "install/render_host.sh").read_text(encoding="utf-8")
+    assert ('install -o root -g root -m 0644 "$REPO/common/needrestart/digipaddock-sessions.conf" '
+            "/etc/needrestart/conf.d/digipaddock-sessions.conf") in render
 
 
 def test_managed_settings_floor_for_all_agents():

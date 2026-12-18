@@ -165,7 +165,7 @@ runuser -u "$base" -- bash -c 'cd ~ && rm -f -- .local/bin/claude && rm -rf -- .
 # 6. The shared floor of Claude Code rules (root) — a template with the host's names; render_host.sh installs it
 #    together with the units (step 9)
 
-# 7. needrestart does not restart the agents' session host
+# 7. needrestart does not restart the agents' session host nor a running oneshot run of the platform (P-1046)
 if [ -d /etc/needrestart/conf.d ]; then
   install -o root -g root -m 0644 "$REPO/common/needrestart/digipaddock-sessions.conf" /etc/needrestart/conf.d/digipaddock-sessions.conf
 fi

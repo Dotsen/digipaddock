@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install every host file that carries naming tokens (@base@), rendered with this host's user names: the
 # systemd units of common/, the units installed earlier by hand or by a module (Hindsight, kd-monitor, the repo sync,
-# the cabinet of cabinet_setup.sh) when they are already there, and the managed floor of Claude Code. Run as root by
+# the cabinet of cabinet_setup.sh) when they are already there, the managed floor of Claude Code and the needrestart
+# exceptions (not rendered). Run as root by
 # stage_setup.sh (step 9) and by kd-release after every switch. Idempotent; enables and starts nothing, only
 # daemon-reload.
 # usage: bash /opt/digipaddock/common/install/render_host.sh
@@ -39,4 +40,8 @@ done
 # The floor of every agent's rules (root): neither an agent nor a swapped project folder can weaken it.
 install -d -o root -g root -m 0755 /etc/claude-code
 kd_install_rendered "$REPO/common/claude/managed-settings.template.json" /etc/claude-code/managed-settings.json 0644
+# Which units needrestart leaves alone (the session host, the oneshot runs): a release brings a change of it.
+if [ -d /etc/needrestart/conf.d ]; then
+  install -o root -g root -m 0644 "$REPO/common/needrestart/digipaddock-sessions.conf" /etc/needrestart/conf.d/digipaddock-sessions.conf
+fi
 systemctl daemon-reload
