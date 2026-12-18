@@ -754,6 +754,116 @@ def test_collect_rc2_disabled_no_problem():
     assert st["unreachable"].get("node-f", 0) == 0
 
 
+# --- a routine reboot: no incident while the server goes down and comes up ---------------------
+
+NOLOGIN = (255, "", "System is going down. Unprivileged users are not permitted to log in anymore. "
+                    "For technical details, see pam_nologin(8).\nConnection closed by 203.0.113.10 port 22\n")
+REFUSED = (255, "", "ssh: connect to host 203.0.113.10 port 22: Connection refused\n")
+
+
+def _uptime(up):
+    return (0, f" 12:00:05 up {up},  1 user,  load average: 0.10, 0.10, 0.10\n", "")
+
+
+@pytest.mark.parametrize("text, minutes", [
+    (" 12:00:05 up 0 min,  0 users,  load average: 1.20, 0.30, 0.10", 0),
+    (" 12:00:05 up 4 min,  1 user,  load average: 0.10, 0.10, 0.10", 4),
+    (" 12:00:05 up  1:02,  1 user,  load average: 0.10, 0.10, 0.10", 62),
+    (" 12:00:05 up 3 days,  2:01,  1 user,  load average: 0.10, 0.10, 0.10", 3 * 1440 + 121),
+    (" 12:00:05 up 1 day, 5 min,  1 user,  load average: 0.10, 0.10, 0.10", 1440 + 5),
+    (" 12:00:05 up 3 days,  1 user,  load average: 0.1, 0.1, 0.1", 3 * 1440),
+    ("", None),
+    ("что-то другое", None),
+])
+def test_uptime_min_parses_every_form(text, minutes):
+    assert checks.uptime_min(text) == minutes
+
+
+def test_a_fresh_boot_holds_the_unstable_checks():
+    """Up for 4 minutes: units, listeners, memory and load are not judged yet — what has not come up yet opens
+    nothing; security, logins and the disk are judged as always."""
+    ssh = FakeSsh({"uptime": _uptime("4 min"), ("srv", "df"): (0, DF, ""),
+                   "systemctl list-units --failed --no-legend --plain": (0, "x.service loaded failed failed X\n", "")})
+    st = dict(fresh_state(), sec={"cores": {"srv": 8}})  # with its cores known the load is judged
+    res = runner.collect(CFG, NOW, st, far(), ssh=ssh, servers=["srv"])
+    for held in ("units", "ports", "mem", "load"):
+        assert not find(res, "srv", held)[0].ran, held
+    for judged in ("disk", "logins", "oom"):
+        assert find(res, "srv", judged)
+    assert find(res, "srv", "disk")[0].ran
+    reach = find(res, "srv", "reach")[0]
+    assert reach.ran and lv(reach.observations) == {"-": "ok"}
+    assert ("srv", "systemctl list-units --failed --no-legend --plain") not in {(a, c) for a, c, _ in ssh.calls}
+    assert st["reboots"]["srv"] == NOW.isoformat()
+
+
+def test_a_long_uptime_is_no_reboot():
+    ssh = FakeSsh({"uptime": _uptime("2:30"),
+                   "systemctl list-units --failed --no-legend --plain": (0, "x.service loaded failed failed X\n", "")})
+    st = dict(fresh_state(), sec={"cores": {"srv": 8}})
+    st["reboots"] = {"srv": (NOW - timedelta(hours=3)).isoformat()}
+    res = runner.collect(CFG, NOW, st, far(), ssh=ssh, servers=["srv"])
+    assert find(res, "srv", "units")[0].ran and find(res, "srv", "load")[0].ran
+    assert "srv" not in st["reboots"]
+
+
+def test_nologin_is_a_reboot_not_an_outage():
+    """`shutdown -r +5`: five minutes before the reboot pam_nologin refuses every login but root's."""
+    st = fresh_state()
+    for i in range(3):
+        res = runner.collect(CFG, NOW + timedelta(minutes=5 * i), st, far(), ssh=FakeSsh({"uptime": NOLOGIN}),
+                             servers=["srv"])
+        assert not any(r.ran for r in res)
+    assert st["unreachable"].get("srv", 0) == 0
+    assert st["reboots"]["srv"] == NOW.isoformat()  # the first sighting: a nologin that stays is no reboot
+
+
+def test_a_nologin_that_outlasts_the_quiet_window_is_an_outage():
+    st = fresh_state()
+    for minutes in (0, 5, 10, 15, 20, 25):
+        res = runner.collect(CFG, NOW + timedelta(minutes=minutes), st, far(), ssh=FakeSsh({"uptime": NOLOGIN}),
+                             servers=["srv"])
+    assert st["unreachable"]["srv"] == 3
+    assert lv(find(res, "srv", "reach")[0].observations) == {"-": "warn"}
+
+
+def test_silence_after_nologin_is_a_reboot_for_the_quiet_window():
+    st = fresh_state()
+    runner.collect(CFG, NOW, st, far(), ssh=FakeSsh({"uptime": NOLOGIN}), servers=["srv"])
+    down = FakeSsh({"uptime": REFUSED})
+    for minutes in (5, 10):
+        res = runner.collect(CFG, NOW + timedelta(minutes=minutes), st, far(), ssh=down, servers=["srv"])
+        assert not any(r.ran for r in res)
+    assert st["unreachable"].get("srv", 0) == 0
+    # past the quiet window a server that still does not answer is an outage again
+    for minutes in (20, 25, 30):
+        res = runner.collect(CFG, NOW + timedelta(minutes=minutes), st, far(), ssh=down, servers=["srv"])
+    assert st["unreachable"]["srv"] == 3
+    assert lv(find(res, "srv", "reach")[0].observations) == {"-": "warn"}
+
+
+def test_a_refused_connection_without_a_reboot_counts_as_before():
+    st = fresh_state()
+    runner.collect(CFG, NOW, st, far(), ssh=FakeSsh({"uptime": REFUSED}), servers=["srv"])
+    assert st["unreachable"]["srv"] == 1
+
+
+def test_a_reboot_resets_the_mysql_restart_base():
+    """MySQL came up with the server: its short Uptime after the quiet window is a new base, not «restarted»."""
+    st = fresh_state()
+    st["mysql_uptime"] = {"srv": {"uptime": 900000, "at": (NOW - timedelta(minutes=5)).isoformat(), "flags": []}}
+    runner.collect(CFG, NOW, st, far(), ssh=FakeSsh({"uptime": _uptime("3 min")}), servers=["srv"])
+    assert "srv" not in st["mysql_uptime"]
+
+
+def test_the_quiet_window_comes_from_the_config():
+    cfg = dict(CFG, reboot_quiet_min=2)
+    st = fresh_state()
+    res = runner.collect(cfg, NOW, st, far(), ssh=FakeSsh({"uptime": _uptime("4 min")}), servers=["srv"])
+    assert find(res, "srv", "units")[0].ran
+    assert "srv" not in st.get("reboots", {})
+
+
 def test_check_rc2_and_timeout_not_ran():
     ssh = FakeSsh({"uptime": UPTIME, ("s", "df"): (2, "", ""), ("s", "cat /proc/meminfo"): (124, "", ""),
                    ("s", "systemctl"): (255, "", ""), ("s", "dmesg"): (1, "", "boom")})
@@ -1545,3 +1655,10 @@ def test_capture_weak_identity_rejected_only_from_untrusted():
     text = "\n".join(lines)
     assert "НЕ принята: root@password с 198.51.100.9" in text and "203.0.113.7" not in text
     assert captured["node-f"]["identities"] == {}
+
+
+@pytest.mark.parametrize("path", [SINGLE, SINGLE.with_name("config.example.json")])
+def test_example_configs_confirm_the_platforms_own_units(path):
+    """A platform job that failed once (its remote rebooting) is mended by its next run; kd-alert speaks of a real
+    failure — the monitor waits for the second tick."""
+    assert "digipaddock-*.service" in load_config(path)["units_confirm"]

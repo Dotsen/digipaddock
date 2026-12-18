@@ -495,3 +495,40 @@ def test_format_list_shows_fixed_status():
     lines = format_list(r.open_problems()).splitlines()
     assert lines[1].startswith("P-1") and lines[1].endswith("проверяется KD-81")
     assert lines[2].startswith("P-2") and lines[2].endswith(" -")
+
+
+def _reboot(level):
+    return [res(obs(level, check="reboot", subject="-", value="10 дн", text="перезагрузка ждёт"), check="reboot")]
+
+
+def test_a_done_reboot_closes_quietly():
+    """The kernel waited for a reboot, the server rebooted: the incident closes in the cabinet (the journal) and wakes
+    nobody — the reboot itself was the fix."""
+    r = reg()
+    r.observe(_reboot("warn"), T0)
+    r.state["outbox"].clear()
+    events = []
+    for i in range(1, 4):
+        events += r.observe(_reboot("ok"), T0 + timedelta(minutes=5 * i))
+    assert not r.state["problems"]
+    assert [e.kind for e in events] == [] and r.state["outbox"] == []
+    assert any(entry["kind"] == "close" for entry, _ in r.journal)
+
+
+def test_a_fixed_reboot_still_tells_its_close():
+    """A reboot the sysadmin did on a card (`kd-monitor fixed`) waits for this close to finish the card."""
+    r = reg()
+    r.observe(_reboot("warn"), T0)
+    r.fix("P-1", "KD-7", (T0 + timedelta(minutes=1)).isoformat())
+    events = r.observe(_reboot("ok"), T0 + timedelta(minutes=5))
+    assert [(e.kind, e.problem_id) for e in events] == [("close", "P-1")]
+
+
+def test_a_done_reboot_takes_its_waiting_opening_along():
+    """Opened at night, its wake held till the morning, rebooted at 03:30: nothing is left to tell in the morning."""
+    r = reg()
+    r.observe(_reboot("warn"), T0)
+    assert [e["kind"] for e in r.state["outbox"]] == ["open"]
+    for i in range(1, 4):
+        r.observe(_reboot("ok"), T0 + timedelta(minutes=5 * i))
+    assert r.state["outbox"] == []

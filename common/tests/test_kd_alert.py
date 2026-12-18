@@ -52,7 +52,7 @@ class Desk:
 
 
 def run(kd_alert, tmp_path, argv=("digipaddock-board-watch",), journal=lambda unit, inv=None: JOURNAL, env=None, now=NOW,
-        sender=None, desk=None, pult=True, link=lambda: ALERTS):
+        sender=None, desk=None, pult=True, link=lambda: ALERTS, retry=lambda unit, now: False):
     err = io.StringIO()
     sender = sender if sender is not None else Sender()
     desk = desk if desk is not None else Desk()
@@ -61,7 +61,7 @@ def run(kd_alert, tmp_path, argv=("digipaddock-board-watch",), journal=lambda un
         pult_env.write_text("x=1")
     code = kd_alert.main(
         list(argv), journal=journal, clock=lambda: now, stamp_dir=tmp_path / "run", sender=sender, poster=desk.post,
-        opener=desk.open, link=link, hostname="stage", env=env or {}, pult_env=pult_env, stderr=err)
+        opener=desk.open, link=link, hostname="stage", env=env or {}, pult_env=pult_env, stderr=err, retry=retry)
     return code, desk, sender, err.getvalue()
 
 
@@ -903,3 +903,69 @@ def test_a_dry_run_needs_two_moments_with_a_zone(kd_alert, monkeypatch, argv):
     monkeypatch.setattr(kd_alert, "cabinet_caller", lambda: Cabinet())
     err = io.StringIO()
     assert kd_alert.main(argv, stderr=err) == 2 and "usage: kd-alert --agents-down" in err.getvalue()
+
+
+# --- a timer job whose remote went away (a forge rebooting) waits for its next run ------------------------------
+
+LOST_REMOTE = (
+    "kd-mirror: git fetch: System is going down. Unprivileged users are not permitted to log in anymore. "
+    "For technical details, see pam_nologin(8).\n"
+    "Connection closed by 203.0.113.10 port 22\n"
+    "fatal: Could not read from remote repository.\n"
+)
+
+
+def test_a_timer_job_that_lost_its_remote_waits_for_the_next_run(kd_alert, tmp_path):
+    asked = []
+    code, desk, sender, err = run(kd_alert, tmp_path, argv=("digipaddock-mirror",),
+                                  journal=lambda unit, inv=None: LOST_REMOTE,
+                                  retry=lambda unit, now: asked.append((unit, now)) or True)
+    assert code == 0 and desk.opened == [] and desk.posted == [] and sender.sent == []
+    assert asked == [("digipaddock-mirror.service", NOW)]
+    assert "digipaddock-mirror.service" in err and "System is going down" in err
+
+
+def test_a_lost_remote_for_longer_than_the_grace_alerts(kd_alert, tmp_path):
+    _, desk, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-mirror",), journal=lambda unit, inv=None: LOST_REMOTE,
+                        retry=lambda unit, now: False)
+    assert [p["key"] for p in desk.problems] == ["platform:unit:digipaddock-mirror.service"]
+
+
+def test_a_failure_of_another_kind_alerts_at_once(kd_alert, tmp_path):
+    """A scanner's finding, a broken config: the next run would not mend it."""
+    asked = []
+    _, desk, _, _ = run(kd_alert, tmp_path, argv=("digipaddock-mirror",),
+                        journal=lambda unit, inv=None: "kd-mirror: a scanner found a secret in abc123\n",
+                        retry=lambda unit, now: asked.append(unit) or True)
+    assert len(desk.opened) == 1 and asked == []
+
+
+@pytest.mark.parametrize("triggered, success_age, expected", [
+    ("digipaddock-mirror.timer", 5 * 60, True),
+    ("digipaddock-mirror.timer", 25 * 60, False),  # down for longer than the grace: the owner hears of it
+    ("digipaddock-mirror.timer", None, False),  # no success in the journal
+    ("digipaddock-cabinet.socket digipaddock-cabinet-http.socket", 60, False),  # a service is no timer job
+    ("", 60, False),
+])
+def test_the_retry_rule_reads_systemd(kd_alert, monkeypatch, triggered, success_age, expected):
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        if argv[:2] == ["systemctl", "show"]:
+            return subprocess.CompletedProcess(argv, 0, f"TriggeredBy={triggered}\n", "")
+        line = "" if success_age is None else f"{NOW - success_age:.6f} stage systemd[1]: x: Deactivated successfully.\n"
+        return subprocess.CompletedProcess(argv, 0, line, "")
+
+    monkeypatch.setattr(kd_alert.subprocess, "run", fake_run)
+    assert kd_alert.timer_job_ok_lately("digipaddock-mirror.service", NOW) is expected
+    journal = [a for a in calls if a[0] == "journalctl"]
+    assert not journal or "MESSAGE_ID=" + kd_alert.SUCCESS_ID in journal[0]
+
+
+def test_the_retry_rule_without_systemd_is_no_retry(kd_alert, monkeypatch):
+    def broken(*a, **kw):
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(kd_alert.subprocess, "run", broken)
+    assert kd_alert.timer_job_ok_lately("digipaddock-mirror.service", NOW) is False

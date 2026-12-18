@@ -226,7 +226,11 @@ class Registry:
                 p = problems[key]
                 p["ok_streak"] += 1
                 if p["ok_streak"] >= need or _rechecked(p, now):  # after "fixed" one is enough
-                    events.append(self._event("close", p, None, at))
+                    if res.check != "reboot" or isinstance(p.get("fixed"), dict):
+                        events.append(self._event("close", p, None, at))
+                    else:  # a reboot that came is its own fix: the cabinet closes it, nobody is woken for it —
+                        # nor by its opening still waiting for a wake (the quiet hours, the hour's limit)
+                        st["outbox"][:] = [e for e in st["outbox"] if e.get("key") != key]
                     good = next((o for o in res.observations if o.key == key and o.level == "ok"), None)
                     self._retire(key, at, "close", "ok", good.value if good else "")
         for e in events:

@@ -59,6 +59,19 @@ def unreachable(server, count, cfg) -> List[Observation]:
                  f"{server} не отвечает по SSH {count} раз подряд")]
 
 
+_UPTIME = re.compile(r"\bup\s+(?:(\d+)\s+days?,\s*)?(?:(\d+):(\d{2})|(\d+)\s+min)?")
+
+
+def uptime_min(output: str) -> Optional[int]:
+    """How long the server has been up, in minutes, from `uptime` ("up 4 min", "up 1:02", "up 3 days, 2:01",
+    "up 1 day, 5 min", "up 3 days,"); no "up" — None."""
+    m = _UPTIME.search(output)
+    if not m or not any(m.groups()):
+        return None
+    days, hours, minutes, only = (int(g) if g else 0 for g in m.groups())
+    return days * 1440 + hours * 60 + minutes + only
+
+
 def server_shift(output: str, now: datetime) -> timedelta:
     """The shift of the server's local time from the host's zone by the clock in `uptime` (up to 15 min); no clock — 0."""
     m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?\s+up\b", output)

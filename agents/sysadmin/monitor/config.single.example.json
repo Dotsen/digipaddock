@@ -14,6 +14,7 @@
   "message_max_chars": 3500,
   "external_text_max": 200,
   "unreachable_after": 3,
+  "reboot_quiet_min": 15,
   "critical_unreachable": [
     "example-stage"
   ],
@@ -51,7 +52,8 @@
     "digipaddock-alert@*.service"
   ],
   "units_confirm": [
-    "cron-*"
+    "cron-*",
+    "digipaddock-*.service"
   ],
   "units_required": {
     "example-stage": [

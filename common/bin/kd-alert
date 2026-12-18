@@ -7,6 +7,8 @@ passes the failed run's facts, systemd >= 251) or the one named by <name>; the r
 journal. What it opens, through ``monitor.push`` as root, on the server ``platform`` (kd.cabinet.platform_incidents):
 
 - a unit's failure: the ``crit`` incident ``platform:unit:<unit>``, its text ``notice.alert.unit {host, unit, reason}``;
+  a timer job that only could not reach its remote (UNREACHABLE: the forge rebooting) and ran well within RETRY_GRACE
+  opens nothing — its next run decides;
 - kd-monitor's fallback (exit 3: the sysadmin could not be woken): its 🔴 lines as the ``crit`` incident
   ``platform:monitor:fallback``; the lines "accepted: …" (baselines changed past the agent) and its other lines stay
   ``info`` notices of the feed; a monitor error ("error: …") is a unit failure.
@@ -109,6 +111,13 @@ AGENTS_KEY = "alert-agents"  # the cabinet's state: {since, sent} while the alar
 AGENTS_INCIDENT = "platform:agents:down"
 AGENTS_SPAN = 24 * 60 * 60  # one agents.turns read at most (kd.cabinet.agent_turns.SPAN_MAX_H)
 DRY_RUN = "--agents-down"
+# A timer job that could not reach its remote (the forge rebooting: pam_nologin, then a refused connection) is
+# mended by its next run: it opens no P-n while it has succeeded within RETRY_GRACE. A remote gone for longer, or a
+# failure of any other kind (a scanner's finding, a broken config), is told at once.
+UNREACHABLE = re.compile(r"pam_nologin|System is going down|Connection (?:closed|refused|timed out|reset)"
+                         r"|No route to host|Could not resolve hostname|Network is unreachable|kex_exchange_identification")
+RETRY_GRACE = 20 * 60
+SUCCESS_ID = "7ad2d189f7e94e70a38c781354912448"  # systemd's "<unit>: Deactivated successfully."
 
 
 def read_journal(unit, invocation=None):
@@ -350,6 +359,21 @@ def unit_failed(unit):
         return True
 
 
+def timer_job_ok_lately(unit, now):
+    """Whether ``unit`` is started by a timer (its next run is the retry) and last succeeded within RETRY_GRACE of
+    ``now`` (epoch seconds). No systemd, no answer, no success in the journal — no."""
+    try:
+        shown = subprocess.run(["systemctl", "show", "-p", "TriggeredBy", unit],
+                               capture_output=True, text=True, timeout=20).stdout
+        if ".timer" not in shown:
+            return False
+        last = subprocess.run(["journalctl", "-u", unit, f"MESSAGE_ID={SUCCESS_ID}", "-n", "1", "-o", "short-unix",
+                               "--no-pager"], capture_output=True, text=True, timeout=20).stdout.split()
+        return bool(last) and now - float(last[0]) < RETRY_GRACE
+    except Exception:  # noqa: BLE001 — anything unknown is told, never swallowed
+        return False
+
+
 def resolve_item(row, now):
     return {"key": f"alert-watch:resolve:{row['id']}", "kind": "resolve", "problem_key": row["key"],
             "opened_at": row["opened_at"], "at": iso(now)}
@@ -559,7 +583,7 @@ def watch(call=None, socket_up=cabinet_socket_up, clock=time.time, stamp_dir=STA
 
 
 def main(argv=None, journal=read_journal, clock=time.time, stamp_dir=STAMP_DIR, sender=None, poster=None,
-         opener=None, link=None, hostname=None, pult_env=PULT_ENV, stderr=None, env=None):
+         opener=None, link=None, hostname=None, pult_env=PULT_ENV, stderr=None, env=None, retry=timer_job_ok_lately):
     argv = sys.argv[1:] if argv is None else argv
     if argv == [WATCH]:
         return watch()
@@ -615,6 +639,11 @@ def main(argv=None, journal=read_journal, clock=time.time, stamp_dir=STAMP_DIR, 
             reason = "\n".join(lines) or NO_REASON
         else:
             reason = reason_from(text_journal, name, own=invocation is not None)
+            lost = UNREACHABLE.search(text_journal)
+            if lost and retry(unit, now):
+                print(f"kd-alert: {unit}: the remote is unreachable ({lost.group(0)}), it ran well within "
+                      f"{RETRY_GRACE // 60} min — its next run decides", file=stderr)
+                return 0
         if reason == NO_REASON:
             reason = f"{NO_REASON} (результат: {result or '?'})"
         elif result:

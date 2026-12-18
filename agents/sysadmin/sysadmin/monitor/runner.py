@@ -55,6 +55,14 @@ OS_RELEASE = ["cat", "/etc/os-release"]
 CPUINFO = ["cat", "/proc/cpuinfo"]
 SEC_NAMES = ["sec:" + s for s in seccheck.SECTIONS]
 JOURNAL_HINT = "Hint: You are currently not seeing messages"  # journalctl without rights: code 0 and nothing
+# A routine reboot (`shutdown -r +5`, a kernel update): five minutes before it pam_nologin refuses every login but
+# root's, then the server is down, then it comes up for a while. Meanwhile the checks that only say "not up yet" are
+# not judged (ran=False: what is open stays, nothing new opens) and the silence is no outage; what is still wrong
+# after REBOOT_QUIET_MIN of uptime is told as always. Security, logins, the disk are judged throughout.
+NOLOGIN = ("pam_nologin", "System is going down", "not permitted to log in anymore")
+REBOOT_QUIET_MIN = 15  # the config's reboot_quiet_min
+REBOOT_HOLD = {"units", "ports", "wgpeers", "wg", "mysql", "heartbeat", "dataflow", "monitoring_alive",
+               "monitoring_file", "consumers", "mem"}  # a job's first check name
 GATE_MARK = "\n[agent-ro-gate: "  # the gateway's service lines after the command's output (agent_ro_gate.main)
 TRUNC_MARK = "[agent-ro-gate: вывод обрезан до "  # the gateway kept the start of an output > 1 MiB, code 0
 
@@ -88,6 +96,7 @@ class _Ctx:
         self.fixed = _fixed_marks(state)
         self.force = force
         self.starved = set()  # servers whose call did not happen in this poll: the budget ran out
+        self.rebooting = set()  # servers just up after a reboot: REBOOT_HOLD is not judged on them
         self.zones = {}  # server → its zone (the inventory's "tz"); none — the host's zone and the clock shift
 
     def call(self, server, argv) -> Optional[Tuple[int, str, str]]:
@@ -666,7 +675,7 @@ def _jobs(ctx: _Ctx, server, shift) -> List[Callable[[], List[CheckResult]]]:
         _ok(ctx, server, name)  # When enabled later, it starts a fresh failure count.
 
     def add(names, fn):
-        if monitor_settings.job_of(names[0]) in off:
+        if monitor_settings.job_of(names[0]) in off or (names[0] in REBOOT_HOLD and server in ctx.rebooting):
             jobs.append(lambda: [CheckResult(server, n, False, []) for n in names])
             return
         jobs.append(lambda: _safe(server, names, fn))
@@ -738,6 +747,14 @@ def _planned_names(cfg, server) -> List[str]:
     return names
 
 
+def _recent_reboot(seen, now, quiet_min) -> bool:
+    """A reboot mark (ISO) younger than the quiet window; none or a broken one — no."""
+    try:
+        return now - datetime.fromisoformat(seen) < timedelta(minutes=quiet_min)
+    except (TypeError, ValueError):
+        return False
+
+
 def _reach_raw(ctx: _Ctx, server):
     """(the reach results, whether the server answered, the shift of its local time)."""
     no_load = CheckResult(server, "load", False, [])
@@ -746,14 +763,28 @@ def _reach_raw(ctx: _Ctx, server):
         return [CheckResult(server, "reach", False, []), no_load], False, timedelta(0)
     rc, out, err = r
     un = ctx.state["unreachable"]
+    reboots = ctx.state["reboots"]
+    quiet = ctx.cfg.get("reboot_quiet_min", REBOOT_QUIET_MIN)
     if rc == 0:
         un[server] = 0
-        load = seccheck.load_obs(server, seccheck.parse_load1(out), ctx.sec, ctx.cfg)
+        up_min = checks.uptime_min(out)
+        if up_min is not None and up_min < quiet:
+            ctx.rebooting.add(server)
+            reboots[server] = ctx.now.isoformat()
+            ctx.state["mysql_uptime"].pop(server, None)  # MySQL came up with the server: a new base, no "restart"
+            load = []
+        else:
+            reboots.pop(server, None)
+            load = seccheck.load_obs(server, seccheck.parse_load1(out), ctx.sec, ctx.cfg)
         return ([CheckResult(server, "reach", True, checks.reach(server, out, ctx.cfg, ctx.now)),
                  CheckResult(server, "load", bool(load), load)]
                 + _gate_results(server, "reach", 0, ""),
                 True, checks.server_shift(out, ctx.now))
     if rc in (124, 255):
+        if server not in reboots and any(m in out + err for m in NOLOGIN):
+            reboots[server] = ctx.now.isoformat()  # going down: the silence that follows is the reboot's
+        if _recent_reboot(reboots.get(server), ctx.now, quiet):  # a nologin that outlasts it is an outage
+            return [CheckResult(server, "reach", False, []), no_load], False, timedelta(0)
         un[server] = un.get(server, 0) + 1
         obs = checks.unreachable(server, un[server], ctx.cfg)
         return [CheckResult(server, "reach", bool(obs), obs), no_load], False, timedelta(0)
@@ -765,7 +796,7 @@ def _reach_raw(ctx: _Ctx, server):
 
 # the dicts of the state a poll keeps between ticks; the tick carries them (with monitoring_ts and sec) into the
 # state it saves — a key missing here starts every tick from scratch
-POLL_STATE = ("unreachable", "last_run", "swap_io", "mysql_uptime", "unit_restarts", "errlog")
+POLL_STATE = ("unreachable", "last_run", "swap_io", "mysql_uptime", "unit_restarts", "errlog", "reboots")
 
 
 def collect(cfg, now, state, deadline: float, ssh=run_ssh_ro, servers=None,
