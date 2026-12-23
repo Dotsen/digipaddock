@@ -64,3 +64,12 @@ reason = "orjson 3.13.0 only in Hindsight's loopback-only API for this host's ag
 id = "GHSA-x24x-6cph-g679"
 ignoreUntil = 2027-03-11
 reason = "orjson 3.13.0 only in Hindsight's loopback-only API for this host's agents; no fixed release, risk accepted by the owner"
+
+# CVE-2026-137940 (KD-9657): ImageMath integer division and modulo of INT32_MIN by -1 raise SIGFPE (fixed on Pillow's
+# main, no release yet; 13.1.0 is announced for 2027-01-02). pillow 13.0.0 is only in Hindsight's venv
+# (common/hindsight/requirements-x86_64.txt), pulled by hindsight-api-slim, pdfplumber and python-pptx; none of them
+# calls PIL.ImageMath (Hindsight hands images to the LLM as base64), and decoding an image never reaches that path.
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-02-15
+reason = "pillow 13.0.0 only in Hindsight's venv: no dependency calls PIL.ImageMath, the only affected API; no fixed release yet"
