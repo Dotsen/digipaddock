@@ -73,3 +73,13 @@ reason = "orjson 3.13.0 only in Hindsight's loopback-only API for this host's ag
 id = "GHSA-rr9w-vmjp-9cg9"
 ignoreUntil = 2027-02-15
 reason = "pillow 13.0.0 only in Hindsight's venv: no dependency calls PIL.ImageMath, the only affected API; no fixed release yet"
+
+# CVE-2026-145808 (KD-9658): the `transformers serve` HTTP server ignores its force_model pin in /load_model and
+# /v1/audio/transcriptions, so a client loads any model (fixed in transformers 5.25.0). transformers 5.15.1 is only in
+# Hindsight's venv (common/hindsight/requirements-x86_64.txt); 5.25.0 needs tokenizers >= 0.23.1, which
+# hindsight-api-slim 1.1.0 caps at <= 0.23.0 (lifted in 1.4). Nothing here runs `transformers serve`: the units start
+# hindsight-api and hindsight-worker, which load the two pinned models through sentence-transformers offline.
+[[IgnoredVulns]]
+id = "GHSA-p9cj-vqc4-6qf6"
+ignoreUntil = 2027-03-20
+reason = "transformers 5.15.1 only in Hindsight's venv, which never runs the transformers serve server; 5.25.0 needs a newer hindsight-api"
